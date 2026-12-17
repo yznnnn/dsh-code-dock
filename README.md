@@ -80,6 +80,7 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 - CUA 端到端自测通过：打开 Code Server 标签 → 加载 code-server workbench → 打开 `README.md` → 执行 `DSH: Send current line to chat` → DSH 草稿中出现 `README.md:1` 的 Markdown 代码块（未发送）；
 - Windows 上 code-server 的 `folder` 参数使用 `/C:/...` 前导斜杠形式，避免 `C:` 被 URI 解析成 scheme 而导致 Explorer 路径重复、文件列表为空；
 - 默认 Workspace Trust 已关闭：启动前写入 code-server 用户设置 `security.workspace.trust.enabled=false`（不使用 `--disable-workspace-trust` 启动参数）；CUA 复测重启后不再出现 Trust 提示，Explorer 文件列表正常。
+- 默认关闭 code-server/VS Code 内置 AI 功能：启动前写入官方设置 `chat.disableAIFeatures=true`，隐藏 Chat、Agent 和 Copilot UI，并禁用内置 Copilot 扩展；如果用户已显式设置该键，则保留用户值。
 - Windows Application Control 会阻止 code-server 可选原生模块 `@vscode/windows-registry`；插件在 Windows 上自动把该模块加载改为 best-effort，调用方会回退到默认行为，不修改系统安全策略。
 - Windows Application Control 也可能阻止未签名的 `node-pty` `conpty.node`，导致终端无法启动；插件会查找本机版本匹配的 VS Code，并复用其中 Microsoft 签名的 node-pty 二进制。本机没有匹配的 VS Code 时，终端仍可能被系统策略阻止。
 - CUA 实测终端：重启 code-server 后新建 `pwsh` 终端，执行 `echo DSH_TERMINAL_OK` 正常输出。

@@ -12,7 +12,7 @@ import { listenGateway } from './lib/gateway.js'
 import { patchNodePtyFromVSCode } from './lib/node-pty-patch.js'
 import { folderParameter, nodeExecutable, normalizeVersion } from './lib/platform.js'
 import { createVsixFromDirectory } from './lib/vsix.js'
-import { ensureWorkspaceTrustDisabled } from './lib/workspace-trust.js'
+import { ensureAIFeaturesDisabled, ensureWorkspaceTrustDisabled } from './lib/workspace-trust.js'
 
 const API = '/api/dsh-code-server'
 const PACKAGE_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -239,6 +239,7 @@ export function apply(ctx, config = {}) {
     if (patchNodePtyFromVSCode(installed.root)) log('using Microsoft-signed node-pty binaries from local VS Code')
     await ensureExtensionInstalled(installed.root, workspace)
     if (ensureWorkspaceTrustDisabled(userDataDir)) log('workspace trust disabled in code-server user settings')
+    if (ensureAIFeaturesDisabled(userDataDir)) log('code-server built-in AI features disabled in user settings')
 
     const upstreamPort = await getFreePort()
     const controlPort = await getFreePort()
