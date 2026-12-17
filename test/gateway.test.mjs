@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import net from 'node:net'
+import test from 'node:test'
+
+import { listenGateway } from '../lib/gateway.js'
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port))
+  })
+}
+
+test('proxies HTTP and WebSocket under a path token and receives bridge events', { timeout: 20_000 }, async () => {
+  const sockets = new Set()
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/hello?x=1') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(`upstream:${req.url}`)
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  upstream.on('upgrade', (req, socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    assert.equal(req.url, '/ws?x=1')
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    socket.write('UPSTREAM_WS')
+  })
+  const upstreamPort = await listen(upstream)
+  const received = []
+  const gateway = await listenGateway({
+    token: 'gateway-token',
+    bridgeToken: 'bridge-token',
+    upstreamPort,
+    onEvent: async payload => { received.push(payload) },
+  })
+  try {
+    const response = await fetch(`${gateway.origin}/g/gateway-token/hello?x=1`)
+    assert.equal(response.status, 200)
+    assert.equal(await response.text(), 'upstream:/hello?x=1')
+
+    const missing = await fetch(`${gateway.origin}/g/wrong/hello?x=1`)
+    assert.equal(missing.status, 404)
+
+    const bridge = await fetch(`${gateway.origin}/bridge/bridge-token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'selection', text: 'hello' }),
+    })
+    assert.equal(bridge.status, 204)
+    assert.deepEqual(received, [{ type: 'selection', text: 'hello' }])
+
+    const socket = net.connect(gateway.port, '127.0.0.1')
+    await new Promise(resolve => socket.once('connect', resolve))
+    const ws = new Promise((resolve, reject) => {
+      let data = ''
+      const timer = setTimeout(() => reject(new Error(`WS timeout: ${data}`)), 5000)
+      socket.on('data', chunk => {
+        data += chunk.toString()
+        if (data.includes('UPSTREAM_WS')) {
+          clearTimeout(timer)
+          resolve(data)
+        }
+      })
+      socket.once('error', reject)
+    })
+    socket.write(`GET /g/gateway-token/ws?x=1 HTTP/1.1\r\nHost: 127.0.0.1:${gateway.port}\r\nOrigin: http://127.0.0.1:${gateway.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`)
+    const wsData = await ws
+    assert.match(wsData, /^HTTP\/1\.1 101/)
+    socket.destroy()
+  } finally {
+    for (const socket of sockets) socket.destroy()
+    upstream.closeAllConnections?.()
+    await gateway.close()
+    await new Promise(resolve => upstream.close(() => resolve()))
+  }
+})

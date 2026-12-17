@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+
+import { apply } from '../index.js'
+
+test('host plugin registers its authenticated routes and reports a stopped state', async () => {
+  const routes = new Map()
+  const cleanups = []
+  const connection = {
+    fetch: {
+      register(route) {
+        routes.set(route.path, route)
+        return async () => {}
+      },
+    },
+  }
+  const ctx = {
+    connection,
+    effect(callback) {
+      const cleanup = callback()
+      cleanups.push(cleanup)
+    },
+    get(name) { return this[name] },
+  }
+  apply(ctx, { version: '4.151.0', installDir: path.join(os.tmpdir(), 'dsh-code-server-test') })
+  for (const route of ['status', 'open', 'stop', 'events', 'ack']) {
+    assert.ok(routes.has(`/api/dsh-code-server/${route}`), route)
+  }
+  const response = await routes.get('/api/dsh-code-server/status').fetch(new Request('http://localhost/api/dsh-code-server/status'))
+  const data = await response.json()
+  assert.equal(response.status, 200)
+  assert.equal(data.phase, 'stopped')
+  assert.equal(data.version, '4.151.0')
+  for (const cleanup of cleanups) await cleanup?.()
+})
