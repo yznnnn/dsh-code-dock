@@ -4,7 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { ensureAIFeaturesDisabled, ensureWorkspaceTrustDisabled } from '../lib/workspace-trust.js'
+import {
+  ensureAIFeaturesDisabled,
+  ensureSecondarySideBarHidden,
+  ensureWorkspaceTrustDisabled,
+} from '../lib/workspace-trust.js'
 
 test('writes workspace trust off and preserves existing settings', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'dsh-code-server-trust-'))
@@ -25,6 +29,9 @@ test('writes workspace trust off and preserves existing settings', () => {
     writeFileSync(file, `${JSON.stringify(current, null, 2)}\n`)
     assert.equal(ensureAIFeaturesDisabled(dir), false)
     assert.equal(JSON.parse(readFileSync(file, 'utf8'))['chat.disableAIFeatures'], false)
+    assert.equal(ensureSecondarySideBarHidden(dir), true)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8'))['workbench.secondarySideBar.defaultVisibility'], 'hidden')
+    assert.equal(ensureSecondarySideBarHidden(dir), false)
     assert.equal(ensureWorkspaceTrustDisabled(dir), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })

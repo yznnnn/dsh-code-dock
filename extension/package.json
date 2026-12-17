@@ -2,7 +2,7 @@
   "name": "dsh-code-bridge",
   "displayName": "DSH Code Server Bridge",
   "description": "Send the current selection or line from code-server to a DSH conversation.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "local",
   "private": true,
   "license": "MIT",

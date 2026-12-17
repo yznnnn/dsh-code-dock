@@ -160,6 +160,16 @@ function activate(context) {
   statusBar.command = 'dshCodeServer.sendSelection'
   statusBar.show()
   context.subscriptions.push(statusBar)
+
+  if (vscode.workspace.getConfiguration().get('chat.disableAIFeatures') === true) {
+    const closeEmptySecondarySideBar = () => {
+      if (vscode.workspace.getConfiguration().get('chat.disableAIFeatures') !== true) return
+      Promise.resolve(vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar')).catch(() => {})
+    }
+    closeEmptySecondarySideBar()
+    const timer = setTimeout(closeEmptySecondarySideBar, 1200)
+    context.subscriptions.push(new vscode.Disposable(() => clearTimeout(timer)))
+  }
 }
 
 function deactivate() {
