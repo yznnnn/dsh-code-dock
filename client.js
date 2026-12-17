@@ -49,25 +49,6 @@ window.__ModuleLoader__.load({
       return false
     }
 
-    function CodeServerIcon() {
-      return h('svg', {
-        viewBox: '0 0 24 24',
-        width: 18,
-        height: 18,
-        'aria-hidden': true,
-        style: { display: 'block' },
-      },
-      h('rect', { x: 2, y: 3, width: 20, height: 18, rx: 4, fill: '#2b6de0' }),
-      h('path', {
-        d: 'M8.5 8.5 5.5 12l3 3.5M15.5 8.5l3 3.5-3 3.5M13.5 6.5l-3 11',
-        fill: 'none',
-        stroke: '#fff',
-        strokeWidth: 1.8,
-        strokeLinecap: 'round',
-        strokeLinejoin: 'round',
-      }))
-    }
-
     function CodeServerBody(props) {
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
       const visible = tabInfo === undefined || tabInfo.tab.visible !== false
@@ -155,16 +136,6 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true; clearInterval(timer) }
       }, [status.phase, frameUrl])
 
-      const stop = async () => {
-        try {
-          const data = await request('/stop', { method: 'POST' })
-          setStatus(data)
-          setFrameUrl('')
-        } catch (error) {
-          setStatus(previous => ({ ...previous, phase: 'error', error: String(error?.message ?? error) }))
-        }
-      }
-
       const retry = () => {
         setStatus({ phase: 'starting' })
         setFrameUrl('')
@@ -181,9 +152,8 @@ window.__ModuleLoader__.load({
       }
 
       const phase = status?.phase ?? 'loading'
-      const phaseLabel = phase === 'starting' && typeof status?.progress === 'string' && status.progress !== '' ? status.progress : phase
       const error = status?.error
-      const workspace = status?.workspace || cwd || ''
+      const failed = phase === 'error' || phase === 'stopped'
 
       return h('div', {
         style: {
@@ -195,27 +165,10 @@ window.__ModuleLoader__.load({
           background: 'var(--dsw-alias-bg-base)',
         },
       },
-      h('div', {
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          minHeight: '32px',
-          padding: '0 10px',
-          borderBottom: '1px solid var(--dsw-alias-border-l2)',
-          fontSize: '12px',
-          color: 'var(--dsw-alias-label-secondary)',
-          flex: '0 0 auto',
-        },
-      },
-      h(CodeServerIcon),
-      h('span', { style: { fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, 'Code Server'),
-      h('span', { title: workspace, style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, workspace),
-      h('span', null, phaseLabel),
-      frameUrl !== '' ? h('button', { type: 'button', onClick: stop, style: { cursor: 'pointer' } }, 'Stop') : null,
-      phase === 'error' || phase === 'stopped' ? h('button', { type: 'button', onClick: retry, style: { cursor: 'pointer' } }, 'Retry') : null),
       notice !== '' ? h('div', { style: { padding: '4px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto' } }, notice) : null,
-      phase === 'error' ? h('div', { style: { padding: '12px', color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-wrap', overflow: 'auto' } }, error || 'code-server failed') : null,
+      failed ? h('div', { style: { padding: '12px', color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-wrap', overflow: 'auto' } },
+        h('div', null, error || 'code-server failed'),
+        h('button', { type: 'button', onClick: retry, style: { marginTop: '8px', cursor: 'pointer' } }, 'Retry')) : null,
       frameUrl !== ''
         ? h('iframe', {
           src: frameUrl,
