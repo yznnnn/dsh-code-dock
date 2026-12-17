@@ -1,0 +1,56 @@
+{
+  "name": "dsh-code-bridge",
+  "displayName": "DSH Code Server Bridge",
+  "description": "Send the current selection or line from code-server to a DSH conversation.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "dshCodeServer.sendSelection",
+        "title": "DSH: Send selection to chat"
+      },
+      {
+        "command": "dshCodeServer.sendCurrentLine",
+        "title": "DSH: Send current line to chat"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "dshCodeServer.sendSelection",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d",
+        "when": "editorTextFocus"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "dshCodeServer.sendSelection",
+          "group": "navigation@0",
+          "when": "editorTextFocus"
+        }
+      ]
+    }
+  }
+}
