@@ -1,0 +1,85 @@
+# DSH Code Server
+
+在 DeepSeek Harness 的会话右侧栏中运行 code-server，并附带一个 VS Code 扩展，把编辑器选区或当前行发送到 DSH 草稿。
+
+这是独立实现，不依赖其他 DSH code-server 插件。
+
+## 安装
+
+在 DSH 的 **Plugins → Add plugin** 中选择本目录，或用本地 bundle 安装方式安装 `@local/dsh-code-server`。当前开发环境已经作为 `include:dsh-code-server` 激活。
+
+安装后刷新 DSH 页面，在任意会话的右侧栏 guide 页点击 **Code Server**。第一次打开会下载当前平台的 code-server。
+
+## 功能
+
+- 右侧栏新增 **Code Server** 标签和 guide 入口；
+- 首次打开时按当前平台下载 code-server 官方独立归档，优先使用中科大 USTC 镜像，校验 SHA-256 后解压；
+- 启动、健康检查、停止和错误状态；
+- 一个 DSH 进程共用一个 code-server 进程；
+- 随包附带 `dsh-code-bridge` VSIX，安装到 code-server 的独立 extensions 目录；
+- 在编辑器中选中文本后按 `Ctrl+Alt+D`（macOS 为 `Cmd+Alt+D`）或使用编辑器右键菜单，把文件、行范围和选区插入当前 DSH 草稿；
+- 没有选区时发送当前行；
+- 选区只插入草稿，不会自动发送。
+
+## 使用
+
+1. 打开一个会话，展开右侧栏并点击 **Code Server**；
+2. 等待第一次下载/启动完成；
+3. 在 code-server 中选中文本，按 `Ctrl+Alt+D`（macOS 为 `Cmd+Alt+D`）或在编辑器右键菜单选择 **DSH: Send selection to chat**；
+4. 选区会作为带文件路径和行范围的 Markdown 代码块插入当前 DSH 草稿，由你检查后再发送。
+
+## 支持的平台
+
+只支持 code-server 官方独立归档存在的组合：
+
+| 平台 | 架构 |
+|---|---|
+| Windows | x64 |
+| macOS | x64、arm64 |
+| Linux | x64、arm64 |
+
+## 配置
+
+当前版本通过 bundle 行配置：
+
+```yaml
+- id: dsh-code-server
+  name: '@local/dsh-code-server'
+  config:
+    version: 4.150.0
+    installDir: '~/.dsh/code-server'
+```
+
+`version` 是 code-server 的版本，默认 `4.150.0`。`installDir` 留空时使用 `~/.dsh/code-server`。
+
+下载源按顺序尝试：中科大 USTC GitHub Release 镜像、ghproxy.imciel.com、gh-proxy.org、GitHub 官方。无论从哪个源下载，都会用 GitHub 官方 release 元数据里的 SHA-256 校验。USTC 目前同步到 `4.150.0`；`4.151.0` 尚未同步。
+
+## 限制
+
+- 第一版使用插件自己的回环网关，适用于本机 DSH Web 和 Desktop；远程浏览器访问 DSH 时需要后续增加同源挂载模式。
+- 多个会话同时打开 Code Server 标签会各自加载一个 workbench 页面；服务端只有一个 code-server 进程。
+- 不同工作区的会话先后打开时，共用进程会切换到后一个工作区并重启；不要依赖同时保留多个不同工作区的 IDE 状态。
+- code-server 的终端和扩展以 DSH Host 用户权限运行，不属于 DSH 工具沙箱。
+- 默认关闭 Workspace Trust（写入 code-server 用户设置 `security.workspace.trust.enabled=false`），因此 code-server 会信任打开的工作区并启用全部扩展、任务和调试；只应在可信项目中使用。
+- 本版本只自动安装 code-server 官方归档，不支持任意自定义 code-server 路径。
+
+## 开发
+
+```sh
+npm test
+```
+
+VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP 并用 `code-server --install-extension` 安装。
+
+## 当前验证状态
+
+- 单元测试：`npm test`，16 项通过；
+- DSH Host 插件：`include:dsh-code-server` 已激活；
+- DSH Client：`sidebar.right.pane.tab` 已注册 `@local/dsh-code-server/code-server`；
+- 已通过插件下载器从中科大 USTC 镜像下载 `4.150.0` 并完成 SHA-256 校验（`dc56d4d0d4d6cff4af4e838b6f16401ac75c363328ffc87a374f84505e2fb6c4`），安装到 `~/.dsh/code-server/versions/4.150.0-windows-amd64`；
+- CUA 端到端自测通过：打开 Code Server 标签 → 加载 code-server workbench → 打开 `README.md` → 执行 `DSH: Send current line to chat` → DSH 草稿中出现 `README.md:1` 的 Markdown 代码块（未发送）；
+- Windows 上 code-server 的 `folder` 参数使用 `/C:/...` 前导斜杠形式，避免 `C:` 被 URI 解析成 scheme 而导致 Explorer 路径重复、文件列表为空；
+- 默认 Workspace Trust 已关闭：启动前写入 code-server 用户设置 `security.workspace.trust.enabled=false`（不使用 `--disable-workspace-trust` 启动参数）；CUA 复测重启后不再出现 Trust 提示，Explorer 文件列表正常。
+- Windows Application Control 会阻止 code-server 可选原生模块 `@vscode/windows-registry`；插件在 Windows 上自动把该模块加载改为 best-effort，调用方会回退到默认行为，不修改系统安全策略。
+- Windows Application Control 也可能阻止未签名的 `node-pty` `conpty.node`，导致终端无法启动；插件会查找本机版本匹配的 VS Code，并复用其中 Microsoft 签名的 node-pty 二进制。本机没有匹配的 VS Code 时，终端仍可能被系统策略阻止。
+- CUA 实测终端：重启 code-server 后新建 `pwsh` 终端，执行 `echo DSH_TERMINAL_OK` 正常输出。
