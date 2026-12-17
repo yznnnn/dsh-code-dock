@@ -1,0 +1,5 @@
+- insert:
+    - id: dsh-code-server
+      name: '@local/dsh-code-server'
+      config:
+        version: 4.150.0
