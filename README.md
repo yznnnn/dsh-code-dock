@@ -17,6 +17,8 @@
 - 启动、健康检查、停止和错误状态；
 - 一个 DSH 进程共用一个 code-server 进程；
 - 随包附带 `dsh-code-bridge` VSIX，安装到 code-server 的独立 extensions 目录；
+- 预装简体中文语言包 `MS-CEINTL.vscode-language-pack-zh-hans@1.148.0`，生成 `languagepacks.json` 并默认使用 `zh-cn` 界面；
+- 预装 `mhutchie.git-graph@1.30.0`，启动时自动检查并安装缺失的默认扩展；
 - 在编辑器中选中文本后按 `Ctrl+Alt+D`（macOS 为 `Cmd+Alt+D`）或使用编辑器右键菜单，把文件、行范围和选区插入当前 DSH 草稿；
 - 没有选区时发送当前行；
 - 选区只插入草稿，不会自动发送。
@@ -73,7 +75,7 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 
 ## 当前验证状态
 
-- 单元测试：`npm test`，16 项通过；
+- 单元测试：`npm test`，18 项通过；
 - DSH Host 插件：`include:dsh-code-server` 已激活；
 - DSH Client：`sidebar.right.pane.tab` 已注册 `@local/dsh-code-server/code-server`；
 - 已通过插件下载器从中科大 USTC 镜像下载 `4.150.0` 并完成 SHA-256 校验（`dc56d4d0d4d6cff4af4e838b6f16401ac75c363328ffc87a374f84505e2fb6c4`），安装到 `~/.dsh/code-server/versions/4.150.0-windows-amd64`；
@@ -82,6 +84,7 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 - 默认 Workspace Trust 已关闭：启动前写入 code-server 用户设置 `security.workspace.trust.enabled=false`（不使用 `--disable-workspace-trust` 启动参数）；CUA 复测重启后不再出现 Trust 提示，Explorer 文件列表正常。
 - 默认关闭 code-server/VS Code 内置 AI 功能：启动前写入官方设置 `chat.disableAIFeatures=true`，隐藏 Chat、Agent 和 Copilot UI，并禁用内置 Copilot 扩展；如果用户已显式设置该键，则保留用户值。
 - 关闭 AI 后空出的 secondary sidebar 也默认隐藏：写入 `workbench.secondarySideBar.defaultVisibility=hidden`，并由 VSIX 启动时调用 `workbench.action.closeAuxiliaryBar` 关闭当前工作区已保存的可见状态；CUA 复测右侧空列已消失。
+- CUA 复测 code-server 界面已切换为简体中文（资源管理器、欢迎、编辑进化等），Git Graph 扩展已激活并显示状态栏入口。
 - Windows Application Control 会阻止 code-server 可选原生模块 `@vscode/windows-registry`；插件在 Windows 上自动把该模块加载改为 best-effort，调用方会回退到默认行为，不修改系统安全策略。
 - Windows Application Control 也可能阻止未签名的 `node-pty` `conpty.node`，导致终端无法启动；插件会查找本机版本匹配的 VS Code，并复用其中 Microsoft 签名的 node-pty 二进制。本机没有匹配的 VS Code 时，终端仍可能被系统策略阻止。
 - CUA 实测终端：重启 code-server 后新建 `pwsh` 终端，执行 `echo DSH_TERMINAL_OK` 正常输出。

@@ -6,9 +6,11 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
+import { missingDefaultExtensions } from './lib/default-extensions.js'
 import { ensureCodeServer } from './lib/download.js'
 import { SelectionEvents } from './lib/events.js'
 import { listenGateway } from './lib/gateway.js'
+import { ensureLanguagePackRegistered } from './lib/language-pack.js'
 import { patchNodePtyFromVSCode } from './lib/node-pty-patch.js'
 import { folderParameter, nodeExecutable, normalizeVersion } from './lib/platform.js'
 import { createVsixFromDirectory } from './lib/vsix.js'
@@ -209,6 +211,26 @@ export function apply(ctx, config = {}) {
     rmSync(vsix, { force: true })
   }
 
+  async function ensureDefaultExtensions(root, workspace) {
+    for (const extension of missingDefaultExtensions(readdirSync(extensionsDir))) {
+      log(`installing default extension ${extension.id}`)
+      try {
+        await runCommand(nodeExecutable(root), [
+          root,
+          '--install-extension', extension.id,
+          '--force',
+          '--user-data-dir', userDataDir,
+          '--extensions-dir', extensionsDir,
+          '--disable-telemetry',
+          '--disable-update-check',
+        ], { cwd: workspace })
+        log(`installed default extension ${extension.id}`)
+      } catch (error) {
+        log(`failed to install default extension ${extension.id}: ${error.message}`)
+      }
+    }
+  }
+
   async function waitForHealth(child, port) {
     const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
@@ -242,6 +264,8 @@ export function apply(ctx, config = {}) {
     } catch { /* tar normally preserves executable bits */ }
     if (patchNodePtyFromVSCode(installed.root)) log('using Microsoft-signed node-pty binaries from local VS Code')
     await ensureExtensionInstalled(installed.root, workspace)
+    await ensureDefaultExtensions(installed.root, workspace)
+    if (ensureLanguagePackRegistered(userDataDir, extensionsDir)) log('registered Chinese language pack')
     if (ensureWorkspaceTrustDisabled(userDataDir)) log('workspace trust disabled in code-server user settings')
     if (ensureAIFeaturesDisabled(userDataDir)) log('code-server built-in AI features disabled in user settings')
     if (ensureSecondarySideBarHidden(userDataDir)) log('secondary sidebar hidden by default in code-server user settings')
@@ -264,6 +288,7 @@ export function apply(ctx, config = {}) {
       installed.root,
       '--bind-addr', `127.0.0.1:${upstreamPort}`,
       '--auth', 'none',
+      '--locale', 'zh-cn',
       '--disable-telemetry',
       '--disable-update-check',
       '--user-data-dir', userDataDir,
