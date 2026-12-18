@@ -1,9 +1,11 @@
 const http = require('node:http')
 const path = require('node:path')
 const vscode = require('vscode')
+const { buildCommitMessageRequest, MAX_REQUIREMENTS_CHARS } = require('./git.js')
 
 let controlServer
 let statusBar
+const COMMIT_MESSAGE_TIMEOUT_MS = 120_000
 
 function eventUrl() {
   return process.env.DSH_CODE_SERVER_EVENT_URL || ''
@@ -71,6 +73,129 @@ async function sendSelection(currentLineOnly = false) {
     vscode.window.setStatusBarMessage('DSH: selection sent', 2500)
   } catch (error) {
     vscode.window.showErrorMessage(`DSH: failed to send selection (${error.message})`)
+  }
+}
+
+function isWithin(root, file) {
+  const relative = path.relative(root.toLowerCase(), file.toLowerCase())
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
+async function gitApi() {
+  const extension = vscode.extensions.getExtension('vscode.git')
+  if (extension === undefined) throw new Error('the built-in Git extension is not available')
+  const exports = extension.isActive ? extension.exports : await extension.activate()
+  if (exports === undefined || typeof exports.getAPI !== 'function') {
+    throw new Error('the built-in Git extension did not provide its API')
+  }
+  const api = exports.getAPI(1)
+  if (api === undefined) throw new Error('the built-in Git extension did not provide API version 1')
+  return api
+}
+
+async function pickRepository(api) {
+  const repositories = Array.isArray(api.repositories) ? api.repositories : []
+  if (repositories.length === 0) throw new Error('no Git repository is open')
+  const active = vscode.window.activeTextEditor?.document.uri
+  if (active?.scheme === 'file') {
+    const match = repositories.find(repo => isWithin(repo.rootUri.fsPath, active.fsPath))
+    if (match !== undefined) return match
+  }
+  if (repositories.length === 1) return repositories[0]
+  const picked = await vscode.window.showQuickPick(
+    repositories.map(repo => ({
+      label: path.basename(repo.rootUri.fsPath),
+      description: repo.rootUri.fsPath,
+      repo,
+    })),
+    { placeHolder: 'Select a repository for the commit message' },
+  )
+  return picked?.repo
+}
+
+async function requestCommitMessage(request, token) {
+  const url = eventUrl()
+  if (url === '') throw new Error('bridge endpoint is not configured')
+  const controller = new AbortController()
+  const cancel = token.onCancellationRequested(() => controller.abort())
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, COMMIT_MESSAGE_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+      signal: controller.signal,
+    })
+    let data
+    try {
+      data = await response.json()
+    } catch { /* non-json */ }
+    if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
+    if (typeof data?.message !== 'string' || data.message.trim() === '') {
+      throw new Error('DSH returned an empty commit message')
+    }
+    return data.message
+  } catch (error) {
+    if (timedOut) throw new Error('timed out while waiting for DSH')
+    throw error
+  } finally {
+    clearTimeout(timer)
+    cancel.dispose()
+  }
+}
+
+async function generateCommitMessage() {
+  const requirements = await vscode.window.showInputBox({
+    title: 'DSH: Generate commit message',
+    prompt: '描述你对 commit 文本的要求（可留空）',
+    placeHolder: '例如：使用中文、Conventional Commits、不超过 50 字、突出性能优化',
+    ignoreFocusOut: true,
+    validateInput: value => value.length > MAX_REQUIREMENTS_CHARS ? `最多 ${MAX_REQUIREMENTS_CHARS} 个字符` : undefined,
+  })
+  if (requirements === undefined) return
+  let repo
+  try {
+    repo = await pickRepository(await gitApi())
+  } catch (error) {
+    vscode.window.showErrorMessage(`DSH: ${error.message}`)
+    return
+  }
+  if (repo === undefined) return
+  if (repo.inputBox.value.trim() !== '') {
+    const replace = await vscode.window.showWarningMessage(
+      'DSH: replace the current commit message?',
+      { modal: true },
+      'Replace',
+    )
+    if (replace !== 'Replace') return
+  }
+  try {
+    await vscode.window.withProgress({
+      location: vscode.ProgressLocation.Notification,
+      title: 'DSH: generating commit message',
+      cancellable: true,
+    }, async (progress, token) => {
+      progress.report({ message: 'Reading Git changes…' })
+      const request = await buildCommitMessageRequest(repo, requirements, vscode.env.language)
+      if (request === undefined) {
+        vscode.window.showInformationMessage('DSH: no Git changes to describe')
+        return
+      }
+      progress.report({ message: 'Asking the current DSH session model…' })
+      const message = await requestCommitMessage(request, token)
+      repo.inputBox.value = message
+      vscode.window.setStatusBarMessage('DSH: commit message inserted', 3000)
+    })
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      vscode.window.setStatusBarMessage('DSH: commit message generation cancelled', 3000)
+      return
+    }
+    vscode.window.showErrorMessage(`DSH: failed to generate commit message: ${error.message}`)
   }
 }
 
@@ -148,6 +273,7 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('dshCodeServer.sendSelection', () => sendSelection(false)),
     vscode.commands.registerCommand('dshCodeServer.sendCurrentLine', () => sendSelection(true)),
+    vscode.commands.registerCommand('dshCodeServer.generateCommitMessage', generateCommitMessage),
   )
 
   const port = Number(process.env.DSH_CODE_SERVER_CONTROL_PORT || 0)

@@ -79,3 +79,43 @@ test('proxies HTTP and WebSocket under a path token and receives bridge events',
     await new Promise(resolve => upstream.close(() => resolve()))
   }
 })
+
+test('returns bridge handler JSON and maps handler errors', { timeout: 20_000 }, async () => {
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(404)
+    res.end()
+  })
+  const upstreamPort = await listen(upstream)
+  const gateway = await listenGateway({
+    token: 'gateway-token',
+    bridgeToken: 'bridge-token',
+    upstreamPort,
+    onEvent: async payload => {
+      if (payload.type === 'generateCommitMessage') return { ok: true, message: 'feat: test' }
+      const error = new Error('no active session')
+      error.status = 409
+      throw error
+    },
+  })
+  try {
+    const ok = await fetch(`${gateway.origin}/bridge/bridge-token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'generateCommitMessage' }),
+    })
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { ok: true, message: 'feat: test' })
+
+    const conflict = await fetch(`${gateway.origin}/bridge/bridge-token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'selection' }),
+    })
+    assert.equal(conflict.status, 409)
+    assert.deepEqual(await conflict.json(), { ok: false, error: 'no active session' })
+  } finally {
+    upstream.closeAllConnections?.()
+    await gateway.close()
+    await new Promise(resolve => upstream.close(() => resolve()))
+  }
+})

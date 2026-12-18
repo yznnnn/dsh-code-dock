@@ -1,8 +1,8 @@
 {
   "name": "dsh-code-bridge",
   "displayName": "DSH Code Server Bridge",
-  "description": "Send the current selection or line from code-server to a DSH conversation.",
-  "version": "0.1.1",
+  "description": "Send editor context to DSH and generate commit messages with the current DSH session model.",
+  "version": "0.4.0",
   "publisher": "local",
   "private": true,
   "license": "MIT",
@@ -33,6 +33,11 @@
       {
         "command": "dshCodeServer.sendCurrentLine",
         "title": "DSH: Send current line to chat"
+      },
+      {
+        "command": "dshCodeServer.generateCommitMessage",
+        "title": "DSH: Generate commit message",
+        "icon": "$(sparkle)"
       }
     ],
     "keybindings": [
@@ -49,6 +54,13 @@
           "command": "dshCodeServer.sendSelection",
           "group": "navigation@0",
           "when": "editorTextFocus"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "dshCodeServer.generateCommitMessage",
+          "group": "navigation",
+          "when": "scmProvider == git"
         }
       ]
     }

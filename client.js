@@ -98,6 +98,9 @@ window.__ModuleLoader__.load({
           setStatus({ phase: 'waiting', error: 'Waiting for the session workspace' })
           return () => { cancelled = true; controller.abort() }
         }
+        if (!visible) {
+          return () => { cancelled = true; controller.abort() }
+        }
         setStatus(previous => ({ ...previous, phase: 'starting', error: undefined }))
         request('/open', {
           method: 'POST',
@@ -113,7 +116,7 @@ window.__ModuleLoader__.load({
           setStatus({ phase: 'error', error: String(error?.message ?? error) })
         })
         return () => { cancelled = true; controller.abort() }
-      }, [props.sessionId, cwd])
+      }, [props.sessionId, cwd, visible])
 
       React.useEffect(() => {
         if (!visible || frameUrl === '' || inputActions === undefined) return

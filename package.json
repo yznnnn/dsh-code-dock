@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-code-server",
-  "version": "0.1.1",
+  "version": "0.4.0",
   "private": true,
-  "description": "Run code-server in a DeepSeek Harness sidebar tab and send editor selections into the DSH composer.",
+  "description": "Run code-server in a DeepSeek Harness sidebar tab, send editor selections into the DSH composer, and generate commit messages with the current session model.",
   "type": "module",
   "exports": {
     ".": "./index.js",

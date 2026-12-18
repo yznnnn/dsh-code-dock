@@ -6,6 +6,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
+import { generateCommitMessage, normalizeCommitMessageRequest } from './lib/commit-message.js'
 import { missingDefaultExtensions } from './lib/default-extensions.js'
 import { ensureCodeServer } from './lib/download.js'
 import { SelectionEvents } from './lib/events.js'
@@ -111,6 +112,12 @@ function json(value, status = 200) {
   })
 }
 
+function statusError(status, message) {
+  const error = new Error(message)
+  error.status = status
+  return error
+}
+
 function normalizeSelection(payload) {
   if (payload === null || typeof payload !== 'object' || payload.type !== 'selection') {
     throw new Error('Unsupported bridge event')
@@ -153,6 +160,7 @@ export function apply(ctx, config = {}) {
     error: undefined,
     url: undefined,
     workspace: undefined,
+    sessionId: undefined,
     version,
     progress: undefined,
     logs: [],
@@ -276,7 +284,12 @@ export function apply(ctx, config = {}) {
       token: gatewayToken,
       bridgeToken,
       upstreamPort,
-      onEvent: async payload => { events.publish(normalizeSelection(payload)) },
+      onEvent: async (payload, options = {}) => {
+        if (payload?.type === 'generateCommitMessage') {
+          return handleGenerateCommitMessage(payload, options.signal)
+        }
+        events.publish(normalizeSelection(payload))
+      },
       log,
     })
     state.gateway = gateway
@@ -357,6 +370,7 @@ export function apply(ctx, config = {}) {
       state.gateway = undefined
       state.upstreamPort = undefined
       state.url = undefined
+      state.sessionId = undefined
       state.progress = undefined
       state.phase = 'stopped'
       state.error = undefined
@@ -390,13 +404,55 @@ export function apply(ctx, config = {}) {
     if (typeof workspace !== 'string' || !path.isAbsolute(workspace) || !existsSync(workspace) || !statSync(workspace).isDirectory()) {
       return json({ ok: false, error: 'cwd must be an existing absolute directory' }, 400)
     }
+    const sessionId = typeof body?.sessionId === 'string' && body.sessionId.length > 0 && body.sessionId.length <= 200
+      ? body.sessionId
+      : undefined
     try {
-      return json(await ensureStarted(workspace))
+      const result = await ensureStarted(workspace)
+      state.sessionId = sessionId
+      return json(result)
     } catch (error) {
       state.phase = 'error'
       state.error = String(error?.message ?? error)
       return json({ ...snapshot(), ok: false, error: state.error }, 500)
     }
+  }
+
+  async function handleGenerateCommitMessage(payload, signal) {
+    const request = normalizeCommitMessageRequest(payload)
+    if (state.sessionId === undefined) {
+      throw statusError(409, 'No DSH session is associated with the open code-server window')
+    }
+    const agents = ctx.get('agents')
+    const agent = agents?.get?.(state.sessionId)
+    if (agent === undefined) {
+      throw statusError(409, 'The DSH session that opened code-server is no longer active')
+    }
+    const selection = agent.model?.current?.()
+    if (selection === undefined) {
+      throw statusError(409, 'The current DSH session has no model selected')
+    }
+    const llm = ctx.get('llm')
+    if (llm === undefined) {
+      throw statusError(503, 'The DSH LLM service is unavailable')
+    }
+    const timeout = AbortSignal.timeout(120_000)
+    const requestSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
+    let message
+    try {
+      message = await generateCommitMessage({
+        llm,
+        selection,
+        request,
+        sessionId: state.sessionId,
+        signal: requestSignal,
+      })
+    } catch (error) {
+      if (timeout.aborted) throw statusError(504, 'Commit message generation timed out')
+      throw error
+    }
+    log(`generated commit message with ${selection.provider}/${selection.model}`)
+    return { ok: true, message }
   }
 
   async function handleEvents(request) {
