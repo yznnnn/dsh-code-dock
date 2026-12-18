@@ -24,10 +24,14 @@ window.__ModuleLoader__.load({
       en: {
         title: 'Code Server',
         description: 'Run code-server and send selections to your draft.',
+        openInCodeServer: 'Open in Code Server',
+        openInCodeServerFailed: 'Could not open the file in Code Server',
       },
       zh: {
         title: 'Code Server',
         description: '运行 code-server，将编辑器选区插入草稿。',
+        openInCodeServer: '在 Code Server 中打开',
+        openInCodeServerFailed: '无法在 Code Server 中打开该文件',
       },
     }
 
@@ -152,6 +156,43 @@ window.__ModuleLoader__.load({
         sidebar.openResource(fileAddressFor(session.sessionId, path))
         return true
       } catch { return false }
+    }
+
+    function wait(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms))
+    }
+
+    /**
+     * Open one file at a line in code-server: reveal the Code Server tab of
+     * the clicked Session (which starts code-server if needed), wait for that
+     * Session's instance to be ready, then ask the Host to call the
+     * extension's control server.
+     */
+    async function openInCodeServer(target) {
+      const sessionId = target?.sessionId
+      const filePath = typeof target?.path === 'string' ? target.path : ''
+      if (filePath === '') throw new Error('No file path')
+      const line = typeof target?.line === 'number' && Number.isFinite(target.line) && target.line >= 1
+        ? Math.floor(target.line)
+        : undefined
+      const sidebar = hostContext?.get('sidebarRight')
+      if (typeof sidebar?.openTabIn === 'function') sidebar.openTabIn(sessionId, KIND)
+      else if (typeof sidebar?.openTab === 'function') sidebar.openTab(KIND)
+
+      const deadline = Date.now() + 30_000
+      let status
+      for (;;) {
+        try { status = await request('/status') } catch { status = undefined }
+        if (status?.phase === 'running' && (sessionId === undefined || status?.owner?.sessionId === sessionId)) break
+        if (Date.now() >= deadline) break
+        await wait(400)
+      }
+      if (status?.phase !== 'running') throw new Error('Code Server is not running')
+      await request('/open-at', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, path: filePath, ...(line === undefined ? {} : { line }) }),
+      })
     }
 
     function pathKey(path) {
@@ -538,6 +579,28 @@ window.__ModuleLoader__.load({
           name: 'sidebar.right.pane.tab',
           key: TAB_ID,
         }, CodeServerBody)), 'code-server tab body')
+
+        const registerFileMenu = scope => {
+          const contextMenus = scope.get('contextMenus')
+          if (contextMenus === undefined || typeof contextMenus.register !== 'function') return
+          scope.effect(() => contextMenus.register({
+            id: 'code-server.open-in-code-server',
+            target: 'file',
+            order: 150,
+            resolve: target => {
+              const filePath = typeof target?.path === 'string' ? target.path : ''
+              if (filePath === '') return []
+              return [{
+                id: 'openInCodeServer',
+                label: t('openInCodeServer'),
+                failureLabel: t('openInCodeServerFailed'),
+                run: () => openInCodeServer(target),
+              }]
+            },
+          }), 'code-server file context menu')
+        }
+        if (typeof ctx.inject === 'function') ctx.inject(['contextMenus'], registerFileMenu)
+        else registerFileMenu(ctx)
 
         const composerCards = new Map()
         let uninstallComposerDrops

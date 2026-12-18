@@ -25,7 +25,7 @@ test('host plugin registers its authenticated routes and reports a stopped state
     get(name) { return this[name] },
   }
   apply(ctx, { version: '4.151.0', installDir: path.join(os.tmpdir(), 'dsh-code-server-test') })
-  for (const route of ['status', 'open', 'stop', 'events', 'ack']) {
+  for (const route of ['status', 'open', 'open-at', 'stop', 'events', 'ack']) {
     assert.ok(routes.has(`/api/dsh-code-server/${route}`), route)
   }
   const response = await routes.get('/api/dsh-code-server/status').fetch(new Request('http://localhost/api/dsh-code-server/status'))

@@ -342,7 +342,7 @@ node --test --test-isolation=none test/*.test.mjs
 
 ### 仍留待后续
 
-- client 构建拆分（P1-3）、control server / `productPathFromRoot` 去留（P1-5）。
+- client 构建拆分（P1-3）、control server 的 `/health` 与 `productPathFromRoot` 去留（`/open` 已接线，见第 10 节）。
 - owner 仍单全局；多工作区并行时再改成按 workspace 的 Map。
 
 ## 9. P1 遗留修复：生命周期串行化（2026-12-18）
@@ -354,3 +354,18 @@ node --test --test-isolation=none test/*.test.mjs
 - 新增 3 项并发单测：stop 进行中 open 会等待并启动新进程；慢启动期间 stop 后再 open 只在 stop
   之后启动；不同 workspace 的并发 open 按调用顺序串行。
 - 单测 82 项通过（`npm test`）。
+
+## 10. open-at-line：接入 control server（2026-12-18）
+
+- P1-5 预留的 VSIX control server `/open` 正式接线：`manager.openAt(path, line, endLine)` 在 running 且持有当前
+  generation 的 `controlPort` / `controlToken` 时，POST `http://127.0.0.1:<controlPort>/open`（`x-dsh-token`）；
+  stop、子进程退出、健康检查失败时清空 control 信息。
+- Host 新增 `POST /api/dsh-code-server/open-at`（`normalizeOpenAtRequest` 校验 path / line / endLine；要求 owner
+  会话一致且 manager running；相对路径按当前 workspace 解析）。
+- Client 通过 `contextMenus` 注册 `file` target 的「在 Code Server 中打开」；点击后
+  `sidebarRight.openTabIn(sessionId, 'code-server')` 显示/创建 Code Server 标签 → 轮询 `/status` 直到 running 且
+  owner 为本会话 → 调 `/open-at`。默认文件引用点击仍是 DSH 内置预览（不改原行为）。
+- 实机验证：右键工具行「编辑 test\...」→ 菜单出现「在 Code Server 中打开」→ 点击后 code-server 切到
+  `protocol.test.mjs` 标签（状态栏 `行 1，列 40 (已选择39)`）；另从页面 console 直接调用 `/open-at`（line 10）
+  打开 `client.js`。单测 85 项通过。
+- 仍未接线：`/health`、`productPathFromRoot`。

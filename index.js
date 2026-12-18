@@ -105,6 +105,26 @@ export function apply(ctx, config = {}) {
     return { ok: true, message }
   }
 
+  async function handleOpenAt(request) {
+    let body
+    try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid JSON body' }, 400) }
+    const openRequest = protocol.normalizeOpenAtRequest(body)
+    if (owner?.sessionId === undefined) {
+      throw statusError(409, 'No DSH session is associated with the open code-server window')
+    }
+    const sessionId = typeof body?.sessionId === 'string' && body.sessionId !== '' ? body.sessionId : undefined
+    if (sessionId !== undefined && sessionId !== owner.sessionId) {
+      throw statusError(409, 'Code Server belongs to another DSH session')
+    }
+    const status = manager.status()
+    if (status.phase !== 'running') throw statusError(409, 'Code Server is not running')
+    const absolutePath = path.isAbsolute(openRequest.path)
+      ? openRequest.path
+      : path.resolve(status.workspace ?? '', openRequest.path)
+    await manager.openAt(absolutePath, openRequest.line, openRequest.endLine)
+    return json({ ok: true })
+  }
+
   async function handleEvents(request) {
     const url = new URL(request.url, 'http://localhost')
     const after = Number(url.searchParams.get('after') ?? 0)
@@ -137,6 +157,7 @@ export function apply(ctx, config = {}) {
   const routes = [
     { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary() }) },
     { path: `${API}/open`, methods: ['POST'], fetch: handleOpen },
+    { path: `${API}/open-at`, methods: ['POST'], fetch: handleOpenAt },
     { path: `${API}/stop`, methods: ['POST'], fetch: async () => json(await manager.stop()) },
     { path: `${API}/events`, methods: ['GET'], fetch: handleEvents },
     { path: `${API}/ack`, methods: ['POST'], fetch: handleAck },

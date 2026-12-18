@@ -259,3 +259,36 @@ test('concurrent open calls for different workspaces serialize in call order', a
   assert.equal(manager.status().workspace, '/work-b')
   await manager.stop()
 })
+
+test('openAt posts the path and line range to the extension control server', async () => {
+  const calls = []
+  const { manager } = fixture({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      if (String(url).endsWith('/healthz')) return { ok: true }
+      return { ok: true, json: async () => ({ ok: true }) }
+    },
+  })
+  await manager.open('/work')
+  await manager.openAt('C:\\work\\a.ts', 5, 7)
+  const call = calls.find(item => String(item.url).endsWith('/open'))
+  assert.ok(call)
+  assert.equal(call.url, 'http://127.0.0.1:4002/open')
+  assert.equal(call.init.method, 'POST')
+  assert.equal(call.init.headers['x-dsh-token'], 'control-token')
+  assert.deepEqual(JSON.parse(call.init.body), { path: 'C:\\work\\a.ts', line: 5, endLine: 7 })
+  await manager.stop()
+  await assert.rejects(manager.openAt('/work/a.ts', 1, 1), /not running/)
+})
+
+test('openAt surfaces a control server failure', async () => {
+  const { manager } = fixture({
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/healthz')) return { ok: true }
+      return { ok: false, status: 500, json: async () => ({ ok: false, error: 'no such file' }) }
+    },
+  })
+  await manager.open('/work')
+  await assert.rejects(manager.openAt('/missing.ts', 1, 1), /no such file/)
+  await manager.stop()
+})

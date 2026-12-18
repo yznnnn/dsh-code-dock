@@ -137,6 +137,22 @@ function normalizeCommitMessageRequest(payload) {
   }
 }
 
+/**
+ * Validate the browser's "open in Code Server" request. The path may be
+ * relative to the Session's workspace; the Host resolves it before calling
+ * the extension's control server.
+ */
+function normalizeOpenAtRequest(payload) {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw protocolError(400, 'Unsupported open-at request')
+  }
+  const path = typeof payload.path === 'string' ? payload.path : ''
+  if (path.trim() === '') throw protocolError(400, 'open-at requires a file path')
+  const line = Number.isInteger(payload.line) && payload.line >= 1 ? payload.line : 1
+  const endLine = Number.isInteger(payload.endLine) && payload.endLine >= line ? payload.endLine : line
+  return { path, line, endLine }
+}
+
 module.exports = {
   API_PREFIX,
   MESSAGE_TYPES,
@@ -149,4 +165,5 @@ module.exports = {
   protocolError,
   normalizeSelection,
   normalizeCommitMessageRequest,
+  normalizeOpenAtRequest,
 }

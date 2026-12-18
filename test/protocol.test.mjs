@@ -71,6 +71,23 @@ test('protocol validation errors carry an HTTP status', () => {
   )
 })
 
+test('normalizes open-at requests', () => {
+  assert.deepEqual(protocol.normalizeOpenAtRequest({ path: '/work/a.ts', line: 5 }), {
+    path: '/work/a.ts',
+    line: 5,
+    endLine: 5,
+  })
+  assert.deepEqual(protocol.normalizeOpenAtRequest({ path: '/work/a.ts', line: 5, endLine: 9 }), {
+    path: '/work/a.ts',
+    line: 5,
+    endLine: 9,
+  })
+  assert.throws(
+    () => protocol.normalizeOpenAtRequest({ path: '' }),
+    error => error.status === 400 && /file path/.test(error.message),
+  )
+})
+
 test('the injected drag bridge script is generated from the shared protocol', () => {
   assert.doesNotThrow(() => new Function(DRAG_BRIDGE_SCRIPT))
   assert.ok(DRAG_BRIDGE_SCRIPT.includes(JSON.stringify(protocol.DRAG_MESSAGE_MARK)))
