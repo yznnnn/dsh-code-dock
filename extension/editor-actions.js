@@ -27,6 +27,20 @@ function normalizeEditorAction(payload) {
     return { type: 'diff', path: payload.path, before: payload.before, after: payload.after }
   }
   if (payload.type === 'state') return { type: 'state' }
+  if (payload.type === 'definition' || payload.type === 'references') {
+    return {
+      type: payload.type,
+      path: typeof payload.path === 'string' && payload.path !== '' ? payload.path : undefined,
+      line: Number.isInteger(payload.line) && payload.line >= 1 ? payload.line : undefined,
+      column: Number.isInteger(payload.column) && payload.column >= 1 ? payload.column : undefined,
+    }
+  }
+  if (payload.type === 'documentSymbol') {
+    return {
+      type: 'documentSymbol',
+      path: typeof payload.path === 'string' && payload.path !== '' ? payload.path : undefined,
+    }
+  }
   throw new Error(`unsupported editor action: ${String(payload.type)}`)
 }
 

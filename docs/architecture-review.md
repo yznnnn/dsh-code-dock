@@ -420,3 +420,18 @@ node --test --test-isolation=none test/*.test.mjs
   `code_server_open` 仍存在；两个工具共用 `ctx.tools.register` 注册（`/status` 的 `tool` 布尔不变）。
 - 单测 107 项通过（新增 request 表 / state 归一化 / editorRequest state 查询 / code_server_context 工具
   / bridge 信封响应断言）。
+
+## 14. 符号导航查询 + context 补全（v0.4.6，2026-12-19）
+
+- 新增 Host→扩展 query：`definition` / `references` / `documentSymbol`（`REQUEST_TYPES` 里 kind=query）。
+  - `definition` / `references`：`{ path?, line?, column? }`，省略 path 时用 `activeTextEditor` 的选区 anchor。
+    扩展调 `vscode.executeDefinitionProvider` / `vscode.executeReferenceProvider`（Location / LocationLink 都归一为
+    `{ path, line, column, endLine, endColumn }`）。
+  - `documentSymbol`：`{ path? }`，调 `vscode.executeDocumentSymbolProvider`，扁平化为
+    `{ symbols: [{ name, kind, startLine, endLine, depth, detail? }] }`（kind 用 SymbolKind 名字小写）。
+- `state` 补全：selection 增加 startColumn / endColumn；新增 `visibleRange`（visibleRanges[0]）；
+  新增 `activeTab`：`{ kind: 'text', path }` / `{ kind: 'diff', original, modified }` / `{ kind: 'other', label }`。
+  这样 diff 编辑器聚焦（activeTextEditor 为 undefined）时也能知道用户在看什么。
+- 新增 DSH 工具：`code_server_definition`、`code_server_references`、`code_server_symbols`；
+  `code_server_context` 的输出 schema / render 更新。共 5 个工具注册。
+- 单测 114 项通过（request 表 / 归一化 / 工具单测 / context schema 测试）。

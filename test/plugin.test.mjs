@@ -50,7 +50,13 @@ test('host plugin registers its authenticated routes and reports a stopped state
     body: JSON.stringify({ enabled: false }),
   }))
   assert.deepEqual(await followPost.json(), { ok: true, follow: false })
-  assert.equal(tools.length, 2)
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['code_server_context', 'code_server_open'])
+  assert.equal(tools.length, 5)
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [
+    'code_server_context',
+    'code_server_definition',
+    'code_server_open',
+    'code_server_references',
+    'code_server_symbols',
+  ])
   for (const cleanup of cleanups) await cleanup?.()
 })

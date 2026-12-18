@@ -7,7 +7,13 @@ import path from 'node:path'
 import protocol from './extension/shared/protocol.cjs'
 import { generateCommitMessage, normalizeCommitMessageRequest } from './lib/commit-message.js'
 import { createCodeServerManager } from './lib/code-server-manager.js'
-import { createCodeServerContextTool, createCodeServerOpenTool } from './lib/code-server-tool.js'
+import {
+  createCodeServerContextTool,
+  createCodeServerDefinitionTool,
+  createCodeServerOpenTool,
+  createCodeServerReferencesTool,
+  createCodeServerSymbolsTool,
+} from './lib/code-server-tool.js'
 import { statusError } from './lib/errors.js'
 import { eventAcceptor } from './lib/event-routing.js'
 import { SelectionEvents } from './lib/events.js'
@@ -224,8 +230,11 @@ export function apply(ctx, config = {}) {
   if (tools !== undefined && typeof tools.register === 'function') {
     ctx.effect(() => tools.register(createCodeServerOpenTool({ manager, getOwner: () => owner })), 'code-server open tool')
     ctx.effect(() => tools.register(createCodeServerContextTool({ manager, getOwner: () => owner })), 'code-server context tool')
+    ctx.effect(() => tools.register(createCodeServerDefinitionTool({ manager, getOwner: () => owner })), 'code-server definition tool')
+    ctx.effect(() => tools.register(createCodeServerReferencesTool({ manager, getOwner: () => owner })), 'code-server references tool')
+    ctx.effect(() => tools.register(createCodeServerSymbolsTool({ manager, getOwner: () => owner })), 'code-server symbols tool')
     codeServerOpenRegistered = true
-    log('registered tools code_server_open, code_server_context')
+    log('registered tools code_server_open, code_server_context, code_server_definition, code_server_references, code_server_symbols')
   }
 
   ctx.effect(() => () => {

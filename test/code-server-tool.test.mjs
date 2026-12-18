@@ -3,19 +3,26 @@ import test from 'node:test'
 
 import {
   CODE_SERVER_CONTEXT_TOOL,
+  CODE_SERVER_DEFINITION_TOOL,
   CODE_SERVER_OPEN_TOOL,
+  CODE_SERVER_REFERENCES_TOOL,
+  CODE_SERVER_SYMBOLS_TOOL,
   createCodeServerContextTool,
+  createCodeServerDefinitionTool,
   createCodeServerOpenTool,
+  createCodeServerReferencesTool,
+  createCodeServerSymbolsTool,
 } from '../lib/code-server-tool.js'
 
-function fakeManager({ phase = 'running', workspace = 'C:\\work', state = { active: null, editors: [] } } = {}) {
+function fakeManager({ phase = 'running', workspace = 'C:\\work', state = { active: null, activeTab: null, editors: [] }, responses = {} } = {}) {
   const calls = []
   return {
     calls,
     status: () => ({ phase, workspace }),
     editorRequest: async (type, params) => {
       calls.push({ type, params })
-      return type === 'state' ? state : undefined
+      if (type === 'state') return state
+      return responses[type]
     },
   }
 }
@@ -67,7 +74,14 @@ test('code_server_open refuses a stopped server and an empty path', async () => 
 
 test('code_server_context returns the active editor state from the state query', async () => {
   const state = {
-    active: { path: 'C:\\work\\a.ts', languageId: 'typescript', isDirty: true, selection: { startLine: 2, endLine: 4 } },
+    active: {
+      path: 'C:\\work\\a.ts',
+      languageId: 'typescript',
+      isDirty: true,
+      selection: { startLine: 2, endLine: 4, startColumn: 1, endColumn: 10 },
+      visibleRange: { startLine: 1, endLine: 40 },
+    },
+    activeTab: { kind: 'text', path: 'C:\\work\\a.ts' },
     editors: ['C:\\work\\a.ts'],
   }
   const manager = fakeManager({ state })
@@ -78,10 +92,20 @@ test('code_server_context returns the active editor state from the state query',
   assert.deepEqual(manager.calls, [{ type: 'state', params: undefined }])
   assert.match(tool.output.render({}, value)[0].text, /Active editor: C:\\work\\a\.ts/)
   assert.match(tool.output.render({}, value)[0].text, /unsaved/)
+  assert.match(tool.output.render({}, value)[0].text, /visible lines 1-40/)
+  assert.match(tool.output.render({}, value)[0].text, /columns 1-10/)
+})
+
+test('code_server_context reports a diff tab as the active tab', async () => {
+  const state = { active: null, activeTab: { kind: 'diff', original: 'dsh-code-server-diff:/1/before/a.ts', modified: 'dsh-code-server-diff:/1/after/a.ts' }, editors: [] }
+  const manager = fakeManager({ state })
+  const tool = createCodeServerContextTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  const value = await tool.execute({}, execFor('s1'))
+  assert.match(tool.output.render({}, value)[0].text, /Active tab: diff/)
 })
 
 test('code_server_context renders a state with no active editor', async () => {
-  const manager = fakeManager({ state: { active: null, editors: [] } })
+  const manager = fakeManager({ state: { active: null, activeTab: null, editors: [] } })
   const tool = createCodeServerContextTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
   const value = await tool.execute({}, execFor('s1'))
   assert.match(tool.output.render({}, value)[0].text, /No active text editor/)
@@ -92,5 +116,60 @@ test('code_server_context refuses when Code Server is not open or not running', 
   const tool = createCodeServerContextTool({ manager, getOwner: () => undefined })
   await assert.rejects(tool.execute({}, execFor('s1')), /not open/)
   const stopped = createCodeServerContextTool({ manager: fakeManager({ phase: 'stopped' }), getOwner: () => ({ sessionId: 's1' }) })
+  await assert.rejects(stopped.execute({}, execFor('s1')), /not running/)
+})
+
+test('code_server_definition resolves a relative path and returns locations', async () => {
+  const locations = [{ path: 'C:\\work\\lib\\a.ts', line: 3, column: 5, endLine: 3, endColumn: 12 }]
+  const manager = fakeManager({ responses: { definition: { locations } } })
+  const tool = createCodeServerDefinitionTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  assert.equal(tool.name, CODE_SERVER_DEFINITION_TOOL)
+  const value = await tool.execute({ path: 'src\\a.ts', line: 10, column: 4 }, execFor('s1'))
+  assert.deepEqual(value, { locations })
+  assert.deepEqual(manager.calls, [{ type: 'definition', params: { path: 'C:\\work\\src\\a.ts', line: 10, column: 4 } }])
+  assert.match(tool.output.render({}, value)[0].text, /C:\\work\\lib\\a\.ts:3:5/)
+})
+
+test('code_server_definition without a path omits the position (active editor cursor)', async () => {
+  const manager = fakeManager({ responses: { definition: { locations: [] } } })
+  const tool = createCodeServerDefinitionTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  const value = await tool.execute({}, execFor('s1'))
+  assert.deepEqual(value, { locations: [] })
+  assert.deepEqual(manager.calls, [{ type: 'definition', params: {} }])
+  assert.match(tool.output.render({}, value)[0].text, /No definition found/)
+})
+
+test('code_server_references returns locations and renders a count', async () => {
+  const locations = [
+    { path: 'C:\\work\\a.ts', line: 1, column: 1, endLine: 1, endColumn: 5 },
+    { path: 'C:\\work\\b.ts', line: 2, column: 3, endLine: 2, endColumn: 8 },
+  ]
+  const manager = fakeManager({ responses: { references: { locations } } })
+  const tool = createCodeServerReferencesTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  assert.equal(tool.name, CODE_SERVER_REFERENCES_TOOL)
+  const value = await tool.execute({ path: 'a.ts', line: 1, column: 1 }, execFor('s1'))
+  assert.deepEqual(value, { locations })
+  assert.match(tool.output.render({}, value)[0].text, /2 references/)
+})
+
+test('code_server_symbols returns document symbols and renders an outline', async () => {
+  const symbols = [
+    { name: 'foo', kind: 'function', startLine: 1, endLine: 5, depth: 0 },
+    { name: 'bar', kind: 'class', startLine: 7, endLine: 20, depth: 0, detail: 'detail' },
+  ]
+  const manager = fakeManager({ responses: { documentSymbol: { symbols } } })
+  const tool = createCodeServerSymbolsTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  assert.equal(tool.name, CODE_SERVER_SYMBOLS_TOOL)
+  const value = await tool.execute({ path: 'src\\a.ts' }, execFor('s1'))
+  assert.deepEqual(value, { symbols })
+  assert.deepEqual(manager.calls, [{ type: 'documentSymbol', params: { path: 'C:\\work\\src\\a.ts' } }])
+  assert.match(tool.output.render({}, value)[0].text, /foo \(function\) 1-5/)
+})
+
+test('symbol tools refuse when Code Server is not available', async () => {
+  const manager = fakeManager()
+  const tool = createCodeServerDefinitionTool({ manager, getOwner: () => undefined })
+  await assert.rejects(tool.execute({}, execFor('s1')), /not open/)
+  const stopped = createCodeServerDefinitionTool({ manager: fakeManager({ phase: 'stopped' }), getOwner: () => ({ sessionId: 's1' }) })
   await assert.rejects(stopped.execute({}, execFor('s1')), /not running/)
 })

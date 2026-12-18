@@ -12,18 +12,52 @@
 
 ## 功能
 
-- 右侧栏新增 **Code Server** 标签和 guide 入口；
-- 首次打开时按当前平台下载 code-server 官方独立归档，优先使用中科大 USTC 镜像，校验 SHA-256 后解压；
-- 启动、健康检查、停止和错误状态；
-- 一个 DSH 进程共用一个 code-server 进程；
-- 随包附带 `dsh-code-bridge` VSIX，安装到 code-server 的独立 extensions 目录；
-- 预装简体中文语言包 `MS-CEINTL.vscode-language-pack-zh-hans@1.148.0`，生成 `languagepacks.json` 并默认使用 `zh-cn` 界面；
-- 预装 `mhutchie.git-graph@1.30.0`，启动时自动检查并安装缺失的默认扩展；
-- 在编辑器中选中文本后按 `Ctrl+Alt+D`（macOS 为 `Cmd+Alt+D`）或使用编辑器右键菜单，把文件的绝对路径和行号范围以文件引用 chip 插入当前 DSH 草稿（显示为“文件名 行号范围”，不包含选中的原始文本）；
-- 没有选区时发送当前行；
-- 选区只插入草稿，不会自动发送。
-- 支持从 code-server 资源管理器拖拽文件或目录、或拖拽已打开的编辑器标签到 DSH 草稿，插入文件/目录引用 chip（显示路径尾文件名或目录名，文件/目录图标）；通过网关注入 code-server 页面的桥接脚本转发 dragstart/dragend 与指针坐标（Electron 中跨 iframe 的 HTML5 drag 事件不会到达父页面）。
-- 在 code-server 的“源代码管理”标题栏提供闪光图标按钮：点击后弹出输入框，可填写对 commit 文本的要求（可留空）；自动读取当前 Git 仓库的分支、最近提交风格、staged 改动（没有 staged 改动时回退到工作区改动和未跟踪文件列表），发给 DSH Host，用当前 DSH 会话所选的模型生成 commit message，并写回 Git 提交输入框；只回填，不暂存、不提交。生成语言默认跟随 code-server 当前界面语言（`vscode.env.language`）；用户要求中明确指定语言时以用户要求为准。
+Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**：请求 `{ type, ...payload }`，响应
+`{ ok: true, result? }` 或 `{ ok: false, error }`。每个 type 的 `direction` 和 `kind` 记录在
+`extension/shared/protocol.cjs` 的 `REQUEST_TYPES`：`command`（执行了动作）、`query`（返回数据）、
+`notify`（确认收到，`result: { received: true }`）。两条传输：Host → 扩展走扩展的 control server
+`POST /request`（`x-dsh-token`）；扩展 → Host 走网关 bridge。
+
+### Host → code-server 扩展：命令（command）
+
+| 请求 | 一句话 | 实际例子 |
+|---|---|---|
+| `open` | 打开文件并选中行范围 | 右键文件链接 →「在 Code Server 中打开」；agent 调 `code_server_open`；follow agent 改完文件后自动跳到改动行 |
+| `diff` | 打开 before/after diff 标签 | follow agent 改完文件后自动弹出 `xxx (DSH 修改)` diff |
+
+### Host → code-server 扩展：查询（query）
+
+| 请求 | 一句话 | 实际例子 |
+|---|---|---|
+| `state` | 查用户现在在看什么 | `code_server_context`：你说“这个函数”时，agent 拿到当前文件、选区（行/列）、可见行范围、activeTab（text/diff）、打开的编辑器 |
+| `definition` | 查符号定义位置（LSP） | `code_server_definition`：光标在调用处问“这个函数在哪定义的” → 返回定义位置 |
+| `references` | 查符号引用位置（LSP） | `code_server_references`：改签名前问“谁在用它” → 返回引用列表 |
+| `documentSymbol` | 查文件大纲（LSP） | `code_server_symbols`：“client.js 大概什么结构？” → 函数/类 + 行号大纲 |
+
+### code-server 扩展 → Host
+
+| 请求 | kind | 一句话 | 实际例子 |
+|---|---|---|---|
+| `selection` | notify | 把选区引用发到当前 DSH 草稿 | 选中代码 `Ctrl+Alt+D` → 草稿出现 `app.ts 9-21` 引用 chip（没有选区时发送当前行；只插入草稿，不自动发送） |
+| `generateCommitMessage` | query | 用当前 DSH 会话模型生成 commit message | 源代码管理闪光按钮 → 回填提交输入框（只回填，不暂存、不提交） |
+
+### Agent 工具（DSH tool）
+
+| 工具 | 作用 |
+|---|---|
+| `code_server_open({ path, line?, endLine? })` | 打开文件并选中行（`open` 命令） |
+| `code_server_context()` | 查当前编辑器状态（`state` 查询） |
+| `code_server_definition({ path?, line?, column? })` | 查符号定义（`definition` 查询） |
+| `code_server_references({ path?, line?, column? })` | 查符号引用（`references` 查询） |
+| `code_server_symbols({ path? })` | 文件大纲（`documentSymbol` 查询） |
+
+### 其他
+
+- 右侧栏 **Code Server** 标签和 guide 入口；首次打开按当前平台下载 code-server 官方独立归档（优先中科大 USTC 镜像，SHA-256 校验后解压）、启动 / 健康检查 / 停止和错误状态；一个 DSH 进程共用一个 code-server 进程；
+- 随包附带 `dsh-code-bridge` VSIX，安装到 code-server 的独立 extensions 目录；预装简体中文语言包 `MS-CEINTL.vscode-language-pack-zh-hans@1.148.0`（默认 `zh-cn` 界面）和 `mhutchie.git-graph@1.30.0`；
+- 拖拽引用：从 code-server 资源管理器拖文件/目录、或拖编辑器标签到 DSH 草稿，插入文件/目录引用 chip（通过网关注入 code-server 页面的桥接脚本 postMessage 转发 dragstart/dragend 与指针坐标，不走请求通道）；
+- 跟随 agent：Host 监听 `tools/result`，把 `edit` / `write` / `apply_patch` 的成功结果转成 `open` + `diff` 请求；Code Server 标签顶部「跟随 agent 修改」复选框（`GET/POST /api/dsh-code-server/follow`，默认开）；
+- 浏览器客户端 ↔ Host 的 HTTP 路由：`/api/dsh-code-server/status`、`/open`、`/open-at`、`/follow`、`/stop`、`/events`、`/ack`（不是扩展请求）。
 
 ## 使用
 
@@ -84,13 +118,14 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 ## 当前验证状态
 
 - 以下实机 / CUA 记录基于 P0 重构前的 0.4.1；0.4.2 的实机回归见下（P0/P1 之后）。0.4.2 首次启动会因扩展版本变化自动重装 VSIX。
-- 单元测试：`npm test`，107 项通过（含 24 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析、`vscode-remote://` URI 等）；P0 新增 protocol / session-model / code-server-manager / runtime-provisioner 单测；P1 新增 events / event-routing / client-event 单测（after 游标、每订阅者 ack、ack 丢失不重插、clientId/workspace 过滤）；新增 3 项 CodeServerManager 生命周期并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）；新增 open-at 请求归一化与 `manager.editorRequest` 单测；新增 follow-agent 单测（改动行范围、edit / write / apply_patch 结果解析）；新增 editor-actions 归一化与 `code_server_open` / `code_server_context` 工具单测。本机沙箱可用 `node --test --test-isolation=none test/*.test.mjs` 运行；
+- 单元测试：`npm test`，114 项通过（含 24 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析、`vscode-remote://` URI 等）；P0 新增 protocol / session-model / code-server-manager / runtime-provisioner 单测；P1 新增 events / event-routing / client-event 单测（after 游标、每订阅者 ack、ack 丢失不重插、clientId/workspace 过滤）；新增 3 项 CodeServerManager 生命周期并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）；新增 open-at 请求归一化与 `manager.editorRequest` 单测；新增 follow-agent 单测（改动行范围、edit / write / apply_patch 结果解析）；新增 editor-actions 归一化与 `code_server_open` / `code_server_context` / `code_server_definition` / `code_server_references` / `code_server_symbols` 工具单测。本机沙箱可用 `node --test --test-isolation=none test/*.test.mjs` 运行；
 - 0.4.2 实机回归（P1）：重载 Host 插件后重新选中 Code Server 标签 → marker `0.4.2:4.150.0`、扩展目录 `local.dsh-code-bridge-0.4.2`、code-server 重启并加载工作台；Ctrl+Alt+D 把 `package.json 1-46` 引用 chip 插入当前草稿（经新的 event client 与 clientId 定向投递），随后清空草稿。commit message 复验：2026-12-18 14:07 在 agent turn 进行中运行 `DSH: Generate commit message`（空要求）→ 状态栏出现 `DSH: commit message inserted`，SCM 输入框得到针对当前 2 文件 diff 的 `fix(code-server): 串行化启动与停止命令，避免并发竞态`；此前 33 文件 / 60k diff 时的挂起未复现（原因未证实），随后清空 SCM 输入框；
 - 生命周期竞态（P1 遗留）：`lib/code-server-manager.js` 移除 `startPromise` 单飞与 `stopping` 布尔，改为串行队列，`open`/`stop` 按调用顺序执行；新增 3 项并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）。当时单测 82 项通过；
 - open-at-line（接入预留 control server）：文件右键菜单新增「在 Code Server 中打开」（`contextMenus` 的 `file` target）。Host 新增 `POST /api/dsh-code-server/open-at` → `manager.openAt` → 扩展 control server `/open`（`x-dsh-token`）→ code-server 打开文件并选中行；默认文件引用点击仍是 DSH 内置预览。实机验证：右键工具行「编辑 test\...」→ 在 Code Server 中打开 → code-server 切到 `protocol.test.mjs` 标签（状态栏 `行 1，列 40 (已选择39)`）；另从页面 console 直接调用 `/open-at`（line 10）打开了 `client.js`；
 - 跟随 agent + diff（0.4.3）：`ctx.on('tools/result')` 监听 owner 会话的 `edit` / `write` / `apply_patch` 成功结果，用 `result.value` 的 before/after 计算改动行范围；`manager.openAt` 打开并选中改动行，`manager.openDiff` 经 control server `/diff` 让扩展用 `TextDocumentContentProvider` + `vscode.diff` 打开 before/after diff。Code Server 标签顶部新增「跟随 agent 修改」复选框（`GET/POST /api/dsh-code-server/follow`，默认开）。版本号升到 0.4.3（VSIX 重新安装 marker `0.4.3:4.150.0`）；
 - 编辑器动作通道 + agent 工具（0.4.4）：Host→扩展 收敛为单一 `POST /action`（`{ type, ...params }`，扩展侧 `normalizeEditorAction` 归一化 + dispatch 表；`manager.editorAction(type, params)` 取代 `openAt` / `openDiff`）；新增 DSH 工具 `code_server_open({ path, line?, endLine? })`，Code Server 标签打开且 code-server running 时生效（相对路径按 workspace 解析；不限调用会话，子代理也可用），agent 可主动把用户带到某行；
 - 统一请求模型 + state 查询（0.4.5）：两条通道统一为 `{ type, ... }` 请求 → `{ ok: true, result?, error? }` 响应信封；`protocol.REQUEST_TYPES` 记录每个 type 的 direction / kind（command / query / notify）。扩展 control server 改为 `POST /request`（`open` / `diff` / 新增 `state` query）；扩展→Host 的 `selection` 现在返回 `{ ok:true, result:{received:true} }`，`generateCommitMessage` 返回 `{ ok:true, result:{message} }`。新增 `code_server_context` 工具：agent 可查 code-server 的 active editor（path / languageId / isDirty / selection 行范围）与打开的文件列表；
+- 符号导航 + context 补全（0.4.6）：新增 3 个 Host→扩展 query：`definition` / `references` / `documentSymbol`（扩展用 `vscode.executeDefinitionProvider` / `executeReferenceProvider` / `executeDocumentSymbolProvider`），对应工具 `code_server_definition` / `code_server_references` / `code_server_symbols`；`state` 补全：selection 增列（startColumn / endColumn）、`visibleRange`、`activeTab`（text / diff / other；diff 编辑器聚焦时 activeTextEditor 为 null 也能识别）；
 - commit message 生成：新增 10 项单测覆盖 Host 请求校验、提示词与输出清理、当前会话模型调用、Git 上下文收集和 bridge 响应；重启 DSH 后生效，code-server 启动时会自动安装 0.4.1 VSIX；
 - DSH Host 插件：`include:dsh-code-server` 已激活；
 - DSH Client：`sidebar.right.pane.tab` 已注册 `@local/dsh-code-server/code-server`；

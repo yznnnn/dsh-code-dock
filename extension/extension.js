@@ -205,6 +205,25 @@ function json(res, status, value) {
   res.end(JSON.stringify(value))
 }
 
+function visibleRangeOf(editor) {
+  const range = editor.visibleRanges[0]
+  if (range === undefined) {
+    return { startLine: editor.selection.start.line + 1, endLine: editor.selection.end.line + 1 }
+  }
+  return { startLine: range.start.line + 1, endLine: range.end.line + 1 }
+}
+
+function readActiveTab() {
+  const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab
+  if (tab === undefined) return null
+  const input = tab.input
+  if (input instanceof vscode.TabInputText) return { kind: 'text', path: input.uri.fsPath }
+  if (input instanceof vscode.TabInputTextDiff) {
+    return { kind: 'diff', original: input.original.toString(), modified: input.modified.toString() }
+  }
+  return { kind: 'other', label: tab.label }
+}
+
 function readEditorState() {
   const editor = vscode.window.activeTextEditor
   const active = editor === undefined
@@ -216,7 +235,10 @@ function readEditorState() {
         selection: {
           startLine: editor.selection.start.line + 1,
           endLine: editor.selection.end.line + 1,
+          startColumn: editor.selection.start.character + 1,
+          endColumn: editor.selection.end.character + 1,
         },
+        visibleRange: visibleRangeOf(editor),
       }
   const editors = []
   for (const group of vscode.window.tabGroups.all) {
@@ -224,7 +246,53 @@ function readEditorState() {
       if (tab.input instanceof vscode.TabInputText) editors.push(tab.input.uri.fsPath)
     }
   }
-  return { active, editors }
+  return { active, activeTab: readActiveTab(), editors }
+}
+
+function toLocationInfos(found) {
+  if (!Array.isArray(found)) return []
+  const locations = []
+  for (const item of found) {
+    if (item === null || typeof item !== 'object') continue
+    const uri = item.targetUri ?? item.uri
+    const range = item.targetSelectionRange ?? item.range ?? item.targetRange
+    if (uri === undefined || range === undefined) continue
+    locations.push({
+      path: uri.fsPath,
+      line: range.start.line + 1,
+      column: range.start.character + 1,
+      endLine: range.end.line + 1,
+      endColumn: range.end.character + 1,
+    })
+  }
+  return locations
+}
+
+function symbolKindName(kind) {
+  const name = typeof kind === 'number' ? vscode.SymbolKind[kind] : undefined
+  return typeof name === 'string' ? name.toLowerCase() : String(kind)
+}
+
+function toSymbolInfos(found) {
+  if (!Array.isArray(found)) return []
+  const symbols = []
+  const visit = (item, depth) => {
+    if (item === null || typeof item !== 'object') return
+    const range = item.range ?? item.location?.range
+    if (range === undefined) return
+    const info = {
+      name: typeof item.name === 'string' ? item.name : '',
+      kind: symbolKindName(item.kind),
+      startLine: range.start.line + 1,
+      endLine: range.end.line + 1,
+      depth,
+    }
+    if (typeof item.detail === 'string' && item.detail !== '') info.detail = item.detail
+    symbols.push(info)
+    if (Array.isArray(item.children)) for (const child of item.children) visit(child, depth + 1)
+  }
+  for (const item of found) visit(item, 0)
+  return symbols
 }
 
 function startControlServer(port, token) {
@@ -270,6 +338,26 @@ function startControlServer(port, token) {
         await vscode.commands.executeCommand('vscode.diff', left, right, `${name} (DSH 修改)`, { preview: true })
       } else if (action.type === 'state') {
         result = readEditorState()
+      } else if (action.type === 'definition' || action.type === 'references') {
+        let uri
+        let position
+        if (action.path !== undefined) {
+          uri = vscode.Uri.file(action.path)
+          position = new vscode.Position((action.line ?? 1) - 1, (action.column ?? 1) - 1)
+        } else {
+          const editor = vscode.window.activeTextEditor
+          if (editor === undefined) throw new Error('no active editor: pass path, line and column')
+          uri = editor.document.uri
+          position = editor.selection.active
+        }
+        const command = action.type === 'definition' ? 'vscode.executeDefinitionProvider' : 'vscode.executeReferenceProvider'
+        const found = await vscode.commands.executeCommand(command, uri, position)
+        result = { locations: toLocationInfos(found) }
+      } else if (action.type === 'documentSymbol') {
+        const uri = action.path !== undefined ? vscode.Uri.file(action.path) : vscode.window.activeTextEditor?.document.uri
+        if (uri === undefined) throw new Error('no active editor: pass a path')
+        const found = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', uri)
+        result = { symbols: toSymbolInfos(found) }
       }
       json(res, 200, result === undefined ? { ok: true } : { ok: true, result })
     } catch (error) {

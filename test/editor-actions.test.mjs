@@ -45,6 +45,35 @@ test('normalizes the state query action', () => {
   assert.deepEqual(normalizeEditorAction({ type: 'state' }), { type: 'state' })
 })
 
+test('normalizes symbol query actions with optional position fields', () => {
+  assert.deepEqual(normalizeEditorAction({ type: 'definition' }), {
+    type: 'definition',
+    path: undefined,
+    line: undefined,
+    column: undefined,
+  })
+  assert.deepEqual(normalizeEditorAction({ type: 'references', path: 'a.ts', line: 5, column: 7 }), {
+    type: 'references',
+    path: 'a.ts',
+    line: 5,
+    column: 7,
+  })
+  assert.deepEqual(normalizeEditorAction({ type: 'definition', path: 'a.ts', line: 0, column: -1 }), {
+    type: 'definition',
+    path: 'a.ts',
+    line: undefined,
+    column: undefined,
+  })
+  assert.deepEqual(normalizeEditorAction({ type: 'documentSymbol', path: 'a.ts' }), {
+    type: 'documentSymbol',
+    path: 'a.ts',
+  })
+  assert.deepEqual(normalizeEditorAction({ type: 'documentSymbol' }), {
+    type: 'documentSymbol',
+    path: undefined,
+  })
+})
+
 test('rejects malformed and unknown editor actions', () => {
   assert.throws(() => normalizeEditorAction(null), /object/)
   assert.throws(() => normalizeEditorAction([]), /object/)

@@ -39,6 +39,9 @@ const REQUEST_TYPES = Object.freeze({
   open: { direction: 'host-to-extension', kind: 'command' },
   diff: { direction: 'host-to-extension', kind: 'command' },
   state: { direction: 'host-to-extension', kind: 'query' },
+  definition: { direction: 'host-to-extension', kind: 'query' },
+  references: { direction: 'host-to-extension', kind: 'query' },
+  documentSymbol: { direction: 'host-to-extension', kind: 'query' },
   selection: { direction: 'extension-to-host', kind: 'notify' },
   generateCommitMessage: { direction: 'extension-to-host', kind: 'query' },
 })
