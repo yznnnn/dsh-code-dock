@@ -7,6 +7,37 @@ window.__ModuleLoader__.load({
     const TAB_ID = `${PACKAGE}/code-server`
     const KIND = 'code-server'
     const API = '/api/dsh-code-server'
+    const LOCALE_NAMESPACE = 'dshCodeDock'
+    const GUIDE_COPY = {
+      en: {
+        title: 'Code Server',
+        description: 'Run code-server and send selections to your draft.',
+      },
+      zh: {
+        title: 'Code Server',
+        description: '运行 code-server，将编辑器选区插入草稿。',
+      },
+    }
+
+    // Keep the guide-entry artwork in sync with icon.svg.
+    function CodeDockGuideIcon({ size = 26, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        className,
+        viewBox: '0 0 36 36',
+        fill: 'none',
+        xmlns: 'http://www.w3.org/2000/svg',
+        'aria-hidden': 'true',
+      },
+      h('path', {
+        d: 'M12.1 11.9 6.3 18l5.8 6.1M21.2 10.4 15.1 25.6M23.9 11.9 29.7 18l-5.8 6.1',
+        stroke: '#679EFE',
+        strokeWidth: 2.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }))
+    }
 
     function request(path, init) {
       return fetch(`${API}${path}`, init).then(async response => {
@@ -181,20 +212,25 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRightTabs'],
+      inject: ['slots', 'sidebarRightTabs', 'locale'],
       apply(ctx) {
         const slots = ctx.get('slots') ?? ctx.slots
         const tabs = ctx.get('sidebarRightTabs') ?? ctx.sidebarRightTabs
-        if (slots === undefined || tabs === undefined) return
+        const locale = ctx.get('locale') ?? ctx.locale
+        if (slots === undefined || tabs === undefined || locale === undefined) return
+        const t = locale.bind(LOCALE_NAMESPACE)
+        ctx.effect(() => locale.register(LOCALE_NAMESPACE, GUIDE_COPY), 'code-server copy')
         ctx.effect(() => tabs.register({
           id: TAB_ID,
           kind: KIND,
           keepMounted: true,
-          title: () => 'Code Server',
+          title: () => t('title'),
           guide: [{
+            id: 'code-server',
             order: 20,
-            title: () => 'Code Server',
-            description: () => 'Run code-server in this session and send editor selections to the DSH draft.',
+            title: () => t('title'),
+            description: () => t('description'),
+            icon: CodeDockGuideIcon,
           }],
         }), 'code-server tab type')
         ctx.effect(() => slots.inject('sidebar.right.pane.tab', () => slots.register({
