@@ -3,10 +3,13 @@ const { execFile } = require('node:child_process')
 const { existsSync } = require('node:fs')
 const { promisify } = require('node:util')
 
-const MAX_DIFF_CHARS = 60_000
-const MAX_FILES = 200
-const MAX_REQUIREMENTS_CHARS = 1000
-const MAX_RECENT_COMMITS = 8
+const protocol = require('./shared/protocol.cjs')
+
+const { LIMITS, MESSAGE_TYPES } = protocol
+const MAX_DIFF_CHARS = LIMITS.maxDiffCharsExtension
+const MAX_FILES = LIMITS.maxFiles
+const MAX_REQUIREMENTS_CHARS = LIMITS.maxRequirementsChars
+const MAX_RECENT_COMMITS = LIMITS.maxRecentCommits
 const execFileAsync = promisify(execFile)
 
 function toPosix(value) {
@@ -53,7 +56,7 @@ async function readRecentCommits(root) {
       .map(line => line.trim())
       .filter(Boolean)
       .slice(0, MAX_RECENT_COMMITS)
-      .map(line => line.slice(0, 200))
+      .map(line => line.slice(0, LIMITS.maxRecentCommitChars))
   } catch {
     return []
   }
@@ -95,9 +98,9 @@ async function buildCommitMessageRequest(repo, userRequirements = '', locale = '
   const requirements = typeof userRequirements === 'string'
     ? userRequirements.trim().slice(0, MAX_REQUIREMENTS_CHARS)
     : ''
-  const normalizedLocale = typeof locale === 'string' ? locale.trim().slice(0, 32) : ''
+  const normalizedLocale = typeof locale === 'string' ? locale.trim().slice(0, LIMITS.maxLocaleChars) : ''
   return {
-    type: 'generateCommitMessage',
+    type: MESSAGE_TYPES.generateCommitMessage,
     repo: {
       name: root === '' ? '' : path.basename(root),
       branch: branchLabel(state.HEAD),

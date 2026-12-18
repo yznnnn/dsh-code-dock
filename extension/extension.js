@@ -3,13 +3,14 @@ const path = require('node:path')
 const vscode = require('vscode')
 const { buildCommitMessageRequest, MAX_REQUIREMENTS_CHARS } = require('./git.js')
 const { selectionPayload } = require('./selection.js')
+const protocol = require('./shared/protocol.cjs')
 
 let controlServer
 let statusBar
 const COMMIT_MESSAGE_TIMEOUT_MS = 120_000
 
 function eventUrl() {
-  return process.env.DSH_CODE_SERVER_EVENT_URL || ''
+  return process.env[protocol.ENV_NAMES.eventUrl] || ''
 }
 
 async function sendSelection(currentLineOnly = false) {
@@ -245,8 +246,8 @@ function activate(context) {
     vscode.commands.registerCommand('dshCodeServer.generateCommitMessage', generateCommitMessage),
   )
 
-  const port = Number(process.env.DSH_CODE_SERVER_CONTROL_PORT || 0)
-  const token = process.env.DSH_CODE_SERVER_CONTROL_TOKEN || ''
+  const port = Number(process.env[protocol.ENV_NAMES.controlPort] || 0)
+  const token = process.env[protocol.ENV_NAMES.controlToken] || ''
   if (Number.isInteger(port) && port > 0 && token !== '') startControlServer(port, token)
 
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)

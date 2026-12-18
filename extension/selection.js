@@ -1,3 +1,5 @@
+const { MESSAGE_TYPES } = require('./shared/protocol.cjs')
+
 /**
  * Build the bridge payload for the active editor selection.
  *
@@ -15,7 +17,7 @@ function selectionPayload(editor, currentLineOnly = false) {
   const text = empty ? document.lineAt(startLine).text : document.getText(selection)
   if (text === '') return undefined
   return {
-    type: 'selection',
+    type: MESSAGE_TYPES.selection,
     absolutePath: document.uri.fsPath,
     startLine: startLine + 1,
     endLine: endLine + 1,

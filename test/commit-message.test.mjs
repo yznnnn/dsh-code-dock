@@ -74,68 +74,45 @@ test('cleans fenced, labelled and quoted model output', () => {
   assert.equal(cleanCommitMessage('  \n\nfix: tidy\n\n\n'), 'fix: tidy')
 })
 
-test('uses the selected session model and returns generated text', async () => {
+test('builds the commit prompt and delegates the model call to the session model', async () => {
   const calls = []
-  const llm = {
-    async prepareCall(config, signal) {
-      calls.push({ type: 'prepare', config, signal })
-      return {
-        config: { ...config },
-        stream(options) {
-          calls.push({ type: 'stream', options })
-          return (async function* () {
-            yield { type: 'text-delta', index: 0, text: 'feat: ' }
-            yield { type: 'text-delta', index: 0, text: 'add commit message button' }
-            yield { type: 'finish', reason: { kind: 'stop' } }
-          })()
-        },
-      }
+  const sessionModel = {
+    async completeText(options) {
+      calls.push(options)
+      return '```text\nfeat: add commit message button\n```'
     },
   }
   const request = normalizeCommitMessageRequest(payload)
+  const selection = { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }
   const message = await generateCommitMessage({
-    llm,
-    selection: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
+    sessionModel,
+    selection,
     request,
     sessionId: 'session-1',
   })
   assert.equal(message, 'feat: add commit message button')
-  assert.equal(calls[0].type, 'prepare')
-  assert.equal(calls[0].config.provider, 'deepseek')
-  assert.equal(calls[0].config.model, 'deepseek-chat')
-  assert.equal(calls[0].config.reasoningEffort, 'high')
-  assert.equal(calls[0].config.maxTokens, 512)
-  assert.equal(calls[1].options.sessionId, 'session-1')
-  assert.equal(calls[1].options.messages[0].content[0].type, 'text')
-  assert.match(calls[1].options.messages[0].content[0].text, /diff --git/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].sessionId, 'session-1')
+  assert.deepEqual(calls[0].selection, selection)
+  assert.equal(calls[0].maxTokens, 512)
+  assert.match(calls[0].system, /untrusted data/i)
+  assert.match(calls[0].user, /diff --git/)
 })
 
-test('surfaces a model failure finish and rejects empty output', async () => {
-  const failing = {
-    stream() {
-      return (async function* () {
-        yield { type: 'finish', reason: { kind: 'error', failure: { message: 'provider exploded', code: 'TEST' } } }
-      })()
-    },
-  }
+test('propagates model failures and rejects empty output', async () => {
+  const failing = { async completeText() { throw new Error('provider exploded') } }
   await assert.rejects(
     generateCommitMessage({
-      llm: failing,
+      sessionModel: failing,
       selection: { provider: 'p', model: 'm' },
       request: normalizeCommitMessageRequest(payload),
     }),
     /provider exploded/,
   )
-  const empty = {
-    stream() {
-      return (async function* () {
-        yield { type: 'finish', reason: { kind: 'stop' } }
-      })()
-    },
-  }
+  const empty = { async completeText() { return '   ' } }
   await assert.rejects(
     generateCommitMessage({
-      llm: empty,
+      sessionModel: empty,
       selection: { provider: 'p', model: 'm' },
       request: normalizeCommitMessageRequest(payload),
     }),

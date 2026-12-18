@@ -3,7 +3,7 @@ import http from 'node:http'
 import net from 'node:net'
 import test from 'node:test'
 
-import { listenGateway } from '../lib/gateway.js'
+import { listenGateway } from '../lib/gateway/index.js'
 
 function listen(server) {
   return new Promise((resolve, reject) => {

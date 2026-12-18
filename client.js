@@ -8,7 +8,17 @@ window.__ModuleLoader__.load({
     const KIND = 'code-server'
     const SELECTION_SOURCE = 'code-server-selection'
     const CODE_DRAG_TYPES = ['codefiles', 'codeeditors', 'resourceurls', 'application/vnd.code.uri-list']
+    // Mirrors extension/shared/protocol.cjs; locked by test/protocol.test.mjs.
+    const DRAG_MESSAGE_MARK = 'dsh-code-server-drag'
+    const DRAG_MESSAGE_FIELD = 'dshCodeServerDrag'
+    const DRAG_PAYLOAD_FIELDS = {
+      codeFiles: 'codeFiles',
+      codeEditors: 'codeEditors',
+      resourceUrls: 'resourceUrls',
+      uriList: 'uriList',
+    }
     const API = '/api/dsh-code-server'
+    const CLIENT_ID = `cs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     const LOCALE_NAMESPACE = 'dshCodeDock'
     const GUIDE_COPY = {
       en: {
@@ -236,10 +246,10 @@ window.__ModuleLoader__.load({
     function dragPayloadTransfer(payload) {
       const data = payload !== null && typeof payload === 'object' ? payload : {}
       const map = {
-        codefiles: data.codeFiles ?? '',
-        codeeditors: data.codeEditors ?? '',
-        resourceurls: data.resourceUrls ?? '',
-        'application/vnd.code.uri-list': data.uriList ?? '',
+        codefiles: data[DRAG_PAYLOAD_FIELDS.codeFiles] ?? '',
+        codeeditors: data[DRAG_PAYLOAD_FIELDS.codeEditors] ?? '',
+        resourceurls: data[DRAG_PAYLOAD_FIELDS.resourceUrls] ?? '',
+        'application/vnd.code.uri-list': data[DRAG_PAYLOAD_FIELDS.uriList] ?? '',
       }
       return {
         types: Array.isArray(data.types) ? data.types : [],
@@ -294,6 +304,87 @@ window.__ModuleLoader__.load({
       return h('span', { ref: probe, hidden: true })
     }
 
+    function createEventClient({
+      clientId,
+      sessionId,
+      workspace,
+      fetchImpl = (...args) => fetch(...args),
+      onEvent,
+      onInserted,
+      waitMs = 20_000,
+      retryDelayMs = 1000,
+      sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    }) {
+      let cursor = 0
+      let stopped = false
+      let controller
+      let running
+
+      async function pollOnce() {
+        const query = [`wait=${waitMs}`, `after=${cursor}`]
+        if (clientId !== undefined) query.push(`clientId=${encodeURIComponent(clientId)}`)
+        if (workspace !== undefined) query.push(`workspace=${encodeURIComponent(workspace)}`)
+        if (sessionId !== undefined) query.push(`sessionId=${encodeURIComponent(sessionId)}`)
+        const response = await fetchImpl(`${API}/events?${query.join('&')}`, { signal: controller?.signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = await response.json()
+        let advanced = 0
+        let blocked = false
+        for (const event of data.events ?? []) {
+          // A redelivered event (e.g. after a lost ack) must not be inserted twice.
+          if (typeof event.seq !== 'number' || event.seq <= cursor) continue
+          if (onEvent(event) !== true) {
+            blocked = true
+            break
+          }
+          cursor = event.seq
+          advanced = event.seq
+        }
+        if (advanced > 0) {
+          try {
+            await fetchImpl(`${API}/ack`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ seq: cursor, clientId, sessionId }),
+              signal: controller?.signal,
+            })
+          } catch { /* ack is advisory: the next poll carries `after` */ }
+          onInserted?.(cursor)
+        }
+        return blocked
+      }
+
+      async function run() {
+        while (!stopped) {
+          let wait = false
+          try {
+            wait = await pollOnce()
+          } catch (error) {
+            if (stopped || error?.name === 'AbortError') break
+            wait = true
+          }
+          if (stopped) break
+          if (wait) await sleep(retryDelayMs)
+        }
+      }
+
+      return {
+        pollOnce,
+        start() {
+          if (running !== undefined) return running
+          stopped = false
+          controller = new AbortController()
+          running = run().finally(() => { running = undefined })
+          return running
+        },
+        stop() {
+          stopped = true
+          controller?.abort()
+        },
+        get cursor() { return cursor },
+      }
+    }
+
     function CodeServerBody(props) {
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : undefined
       const visible = tabInfo === undefined || tabInfo.tab.visible !== false
@@ -319,7 +410,7 @@ window.__ModuleLoader__.load({
         request('/open', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: props.sessionId, cwd }),
+          body: JSON.stringify({ sessionId: props.sessionId, cwd, clientId: CLIENT_ID }),
           signal: controller.signal,
         }).then(data => {
           if (cancelled) return
@@ -334,44 +425,24 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!visible || frameUrl === '' || inputActions === undefined) return
-        let cancelled = false
-        const controller = new AbortController()
-        const loop = async () => {
-          while (!cancelled) {
-            try {
-              const response = await fetch(`${API}/events?wait=20000`, { signal: controller.signal })
-              if (!response.ok) throw new Error(`HTTP ${response.status}`)
-              const data = await response.json()
-              let last = 0
-              let failed = false
-              for (const event of data.events ?? []) {
-                if (insertSelection(inputActions, event, sessionInputFor(props.sessionId))) {
-                  last = event.seq
-                } else {
-                  failed = true
-                  break
-                }
-              }
-              if (last > 0) {
-                await fetch(`${API}/ack`, {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ seq: last }),
-                  signal: controller.signal,
-                }).catch(() => {})
-                setNotice('Selection inserted into the draft')
-                setTimeout(() => { if (!cancelled) setNotice('') }, 2500)
-              }
-              if (failed) await new Promise(resolve => setTimeout(resolve, 1000))
-            } catch (error) {
-              if (cancelled || error?.name === 'AbortError') break
-              await new Promise(resolve => setTimeout(resolve, 1000))
-            }
-          }
+        let noticeTimer
+        const client = createEventClient({
+          clientId: CLIENT_ID,
+          sessionId: props.sessionId,
+          workspace: cwd,
+          onEvent: event => insertSelection(inputActions, event, sessionInputFor(props.sessionId)),
+          onInserted: () => {
+            setNotice('Selection inserted into the draft')
+            clearTimeout(noticeTimer)
+            noticeTimer = setTimeout(() => setNotice(''), 2500)
+          },
+        })
+        client.start()
+        return () => {
+          client.stop()
+          clearTimeout(noticeTimer)
         }
-        void loop()
-        return () => { cancelled = true; controller.abort() }
-      }, [visible, frameUrl, inputActions, props.sessionId])
+      }, [visible, frameUrl, inputActions, props.sessionId, cwd])
 
       React.useEffect(() => {
         if (status.phase !== 'starting' || frameUrl !== '') return
@@ -390,7 +461,7 @@ window.__ModuleLoader__.load({
         request('/open', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId: props.sessionId, cwd }),
+          body: JSON.stringify({ sessionId: props.sessionId, cwd, clientId: CLIENT_ID }),
         }).then(data => {
           setStatus(data)
           setFrameUrl(typeof data.url === 'string' ? data.url : '')
@@ -430,10 +501,18 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'sidebarRightTabs', 'locale'],
+      wire: {
+        api: API,
+        dragTypes: CODE_DRAG_TYPES,
+        dragMessageMark: DRAG_MESSAGE_MARK,
+        dragMessageField: DRAG_MESSAGE_FIELD,
+        dragPayloadFields: DRAG_PAYLOAD_FIELDS,
+      },
       markdownFor,
       selectionReference,
       dragReferencesFor,
       insertSelection,
+      createEventClient,
       apply(ctx) {
         const slots = ctx.get('slots') ?? ctx.slots
         const tabs = ctx.get('sidebarRightTabs') ?? ctx.sidebarRightTabs
@@ -504,7 +583,7 @@ window.__ModuleLoader__.load({
         let activeDrag
         const onDragMessage = event => {
           const data = event.data
-          if (data === null || typeof data !== 'object' || data.dshCodeServerDrag !== 'dsh-code-server-drag') return
+          if (data === null || typeof data !== 'object' || data[DRAG_MESSAGE_FIELD] !== DRAG_MESSAGE_MARK) return
           if (data.phase === 'start') {
             activeDrag = { source: event.source, payload: data.payload }
             return
