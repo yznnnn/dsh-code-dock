@@ -7,6 +7,7 @@ import path from 'node:path'
 import protocol from './extension/shared/protocol.cjs'
 import { generateCommitMessage, normalizeCommitMessageRequest } from './lib/commit-message.js'
 import { createCodeServerManager } from './lib/code-server-manager.js'
+import { createCodeServerOpenTool } from './lib/code-server-tool.js'
 import { statusError } from './lib/errors.js'
 import { eventAcceptor } from './lib/event-routing.js'
 import { SelectionEvents } from './lib/events.js'
@@ -127,7 +128,7 @@ export function apply(ctx, config = {}) {
     const absolutePath = path.isAbsolute(openRequest.path)
       ? openRequest.path
       : path.resolve(status.workspace ?? '', openRequest.path)
-    await manager.openAt(absolutePath, openRequest.line, openRequest.endLine)
+    await manager.editorAction('open', { path: absolutePath, line: openRequest.line, endLine: openRequest.endLine })
     return json({ ok: true })
   }
 
@@ -143,9 +144,9 @@ export function apply(ctx, config = {}) {
 
   async function followEdit(edit, range) {
     try {
-      await manager.openAt(edit.path, range.startLine, range.endLine)
+      await manager.editorAction('open', { path: edit.path, line: range.startLine, endLine: range.endLine })
       if (edit.before !== null && edit.before !== edit.after && edit.before.length + edit.after.length <= MAX_FOLLOW_DIFF_CHARS) {
-        await manager.openDiff(edit.path, edit.before, edit.after)
+        await manager.editorAction('diff', { path: edit.path, before: edit.before, after: edit.after })
       }
     } catch (error) {
       log(`follow agent failed for ${edit.path}: ${String(error?.message ?? error)}`)
@@ -217,6 +218,14 @@ export function apply(ctx, config = {}) {
   }))
 
   if (typeof ctx.on === 'function') ctx.on('tools/result', handleToolResult)
+
+  const registerTool = scope => {
+    const tools = scope.get('tools') ?? scope.tools
+    if (tools === undefined || typeof tools.register !== 'function') return
+    scope.effect(() => tools.register(createCodeServerOpenTool({ manager, getOwner: () => owner })), 'code-server open tool')
+  }
+  if (typeof ctx.inject === 'function') ctx.inject(['tools'], registerTool)
+  else registerTool(ctx)
 
   ctx.effect(() => () => {
     for (const dispose of disposers) {

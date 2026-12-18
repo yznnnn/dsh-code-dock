@@ -16,8 +16,15 @@ test('host plugin registers its authenticated routes and reports a stopped state
       },
     },
   }
+  const tools = []
   const ctx = {
     connection,
+    tools: {
+      register(tool) {
+        tools.push(tool)
+        return () => {}
+      },
+    },
     effect(callback) {
       const cleanup = callback()
       cleanups.push(cleanup)
@@ -42,5 +49,7 @@ test('host plugin registers its authenticated routes and reports a stopped state
     body: JSON.stringify({ enabled: false }),
   }))
   assert.deepEqual(await followPost.json(), { ok: true, follow: false })
+  assert.equal(tools.length, 1)
+  assert.equal(tools[0].name, 'code_server_open')
   for (const cleanup of cleanups) await cleanup?.()
 })

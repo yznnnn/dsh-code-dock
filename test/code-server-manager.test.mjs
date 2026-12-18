@@ -260,7 +260,7 @@ test('concurrent open calls for different workspaces serialize in call order', a
   await manager.stop()
 })
 
-test('openAt posts the path and line range to the extension control server', async () => {
+test('editorAction posts an open action to the extension control server', async () => {
   const calls = []
   const { manager } = fixture({
     fetchImpl: async (url, init) => {
@@ -270,18 +270,18 @@ test('openAt posts the path and line range to the extension control server', asy
     },
   })
   await manager.open('/work')
-  await manager.openAt('C:\\work\\a.ts', 5, 7)
-  const call = calls.find(item => String(item.url).endsWith('/open'))
+  await manager.editorAction('open', { path: 'C:\\work\\a.ts', line: 5, endLine: 7 })
+  const call = calls.find(item => String(item.url).endsWith('/action'))
   assert.ok(call)
-  assert.equal(call.url, 'http://127.0.0.1:4002/open')
+  assert.equal(call.url, 'http://127.0.0.1:4002/action')
   assert.equal(call.init.method, 'POST')
   assert.equal(call.init.headers['x-dsh-token'], 'control-token')
-  assert.deepEqual(JSON.parse(call.init.body), { path: 'C:\\work\\a.ts', line: 5, endLine: 7 })
+  assert.deepEqual(JSON.parse(call.init.body), { type: 'open', path: 'C:\\work\\a.ts', line: 5, endLine: 7 })
   await manager.stop()
-  await assert.rejects(manager.openAt('/work/a.ts', 1, 1), /not running/)
+  await assert.rejects(manager.editorAction('open', { path: '/work/a.ts', line: 1, endLine: 1 }), /not running/)
 })
 
-test('openAt surfaces a control server failure', async () => {
+test('editorAction surfaces a control server failure', async () => {
   const { manager } = fixture({
     fetchImpl: async (url) => {
       if (String(url).endsWith('/healthz')) return { ok: true }
@@ -289,11 +289,11 @@ test('openAt surfaces a control server failure', async () => {
     },
   })
   await manager.open('/work')
-  await assert.rejects(manager.openAt('/missing.ts', 1, 1), /no such file/)
+  await assert.rejects(manager.editorAction('open', { path: '/missing.ts', line: 1, endLine: 1 }), /no such file/)
   await manager.stop()
 })
 
-test('openDiff posts the before and after text to the extension control server', async () => {
+test('editorAction posts a diff action with the before and after text', async () => {
   const calls = []
   const { manager } = fixture({
     fetchImpl: async (url, init) => {
@@ -303,12 +303,12 @@ test('openDiff posts the before and after text to the extension control server',
     },
   })
   await manager.open('/work')
-  await manager.openDiff('C:\\work\\a.ts', 'old text', 'new text')
-  const call = calls.find(item => String(item.url).endsWith('/diff'))
+  await manager.editorAction('diff', { path: 'C:\\work\\a.ts', before: 'old text', after: 'new text' })
+  const call = calls.find(item => String(item.url).endsWith('/action'))
   assert.ok(call)
-  assert.equal(call.url, 'http://127.0.0.1:4002/diff')
+  assert.equal(call.url, 'http://127.0.0.1:4002/action')
   assert.equal(call.init.method, 'POST')
   assert.equal(call.init.headers['x-dsh-token'], 'control-token')
-  assert.deepEqual(JSON.parse(call.init.body), { path: 'C:\\work\\a.ts', before: 'old text', after: 'new text' })
+  assert.deepEqual(JSON.parse(call.init.body), { type: 'diff', path: 'C:\\work\\a.ts', before: 'old text', after: 'new text' })
   await manager.stop()
 })

@@ -384,3 +384,17 @@ node --test --test-isolation=none test/*.test.mjs
 - 版本 0.4.3：改 extension/extension.js 需要重新安装 VSIX，`extension/package.json` 与根 `package.json` 升版，
   marker 变为 `0.4.3:4.150.0`。
 - 单测 93 项通过（follow-agent 改动行范围与结果解析、`manager.openDiff`、follow 路由）。
+
+## 12. 编辑器动作通道 + agent 工具（v0.4.4，2026-12-18）
+
+- Host→扩展 的控制协议收敛为单一 `POST /action`：body `{ type, ...params }`。扩展新增
+  `extension/editor-actions.js`（`normalizeEditorAction`）做类型/字段归一化（`open`: path / line / endLine；
+  `diff`: path / before / after），控制服务器按 type dispatch 到原 open / diff 实现。旧 `/open`、`/diff`
+  路由移除；`GET /health` 保留为探针（不是 action）。
+- `manager.editorAction(type, params)` 取代 `openAt` / `openDiff`；`/open-at` 路由与 follow-agent 都改走它。
+- 新增 DSH 工具 `code_server_open({ path, line?, endLine? })`（`lib/code-server-tool.js`，plain ToolDefinition，
+  不 import DSH 内部包）：要求 owner 会话一致且 manager running；相对路径按 workspace 解析；返回
+  `{ ok, path, line, endLine }`，渲染 "Opened path:line in Code Server."。由 `ctx.inject(['tools'], ...)`
+  用 `tools.register(...)` 注册，插件卸载时随 `ctx.effect` 清理。
+- 单测 100 项通过（新增 editor-actions 归一化、code_server_open 工具单测；manager 的 openAt/openDiff
+  单测改为 editorAction 的 open/diff 两种 action）。

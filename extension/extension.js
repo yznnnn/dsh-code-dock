@@ -4,12 +4,13 @@ const vscode = require('vscode')
 const { buildCommitMessageRequest, MAX_REQUIREMENTS_CHARS } = require('./git.js')
 const { selectionPayload } = require('./selection.js')
 const protocol = require('./shared/protocol.cjs')
+const { normalizeEditorAction } = require('./editor-actions.js')
 
 let controlServer
 let statusBar
 const COMMIT_MESSAGE_TIMEOUT_MS = 120_000
 const DIFF_SCHEME = 'dsh-code-server-diff'
-const MAX_DIFF_BODY_BYTES = 16 * 1024 * 1024
+const MAX_ACTION_BODY_BYTES = 16 * 1024 * 1024
 const MAX_DIFF_DOCUMENTS = 64
 const diffDocuments = new Map()
 let diffSequence = 0
@@ -214,43 +215,36 @@ function startControlServer(port, token) {
         json(res, 200, { ok: true, pid: process.pid })
         return
       }
-      if (req.method === 'POST' && req.url === '/diff') {
-        const body = await readJson(req, MAX_DIFF_BODY_BYTES)
-        if (typeof body.path !== 'string' || body.path === '' || typeof body.before !== 'string' || typeof body.after !== 'string') {
-          json(res, 400, { ok: false, error: 'path, before and after are required' })
-          return
-        }
-        const name = path.basename(body.path)
+      if (req.method !== 'POST' || req.url !== '/action') {
+        json(res, 404, { ok: false, error: 'not found' })
+        return
+      }
+      const body = await readJson(req, MAX_ACTION_BODY_BYTES)
+      let action
+      try { action = normalizeEditorAction(body) } catch (error) {
+        json(res, 400, { ok: false, error: String(error?.message ?? error) })
+        return
+      }
+      if (action.type === 'open') {
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(action.path))
+        const editor = await vscode.window.showTextDocument(document, { preview: false })
+        const start = new vscode.Position(action.line - 1, 0)
+        const end = document.lineAt(Math.min(action.endLine - 1, Math.max(0, document.lineCount - 1))).range.end
+        editor.selection = new vscode.Selection(start, end)
+        editor.revealRange(new vscode.Range(start, end), vscode.TextEditorRevealType.InCenterIfOutsideViewport)
+      } else if (action.type === 'diff') {
+        const name = path.basename(action.path)
         const id = ++diffSequence
         const left = vscode.Uri.parse(`${DIFF_SCHEME}:/${id}/before/${encodeURIComponent(name)}`)
         const right = vscode.Uri.parse(`${DIFF_SCHEME}:/${id}/after/${encodeURIComponent(name)}`)
-        diffDocuments.set(left.toString(), body.before)
-        diffDocuments.set(right.toString(), body.after)
+        diffDocuments.set(left.toString(), action.before)
+        diffDocuments.set(right.toString(), action.after)
         while (diffDocuments.size > MAX_DIFF_DOCUMENTS) {
           const oldest = diffDocuments.keys().next().value
           diffDocuments.delete(oldest)
         }
         await vscode.commands.executeCommand('vscode.diff', left, right, `${name} (DSH 修改)`, { preview: true })
-        json(res, 200, { ok: true })
-        return
       }
-      if (req.method !== 'POST' || req.url !== '/open') {
-        json(res, 404, { ok: false, error: 'not found' })
-        return
-      }
-      const body = await readJson(req)
-      if (typeof body.path !== 'string' || body.path === '') {
-        json(res, 400, { ok: false, error: 'path is required' })
-        return
-      }
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(body.path))
-      const editor = await vscode.window.showTextDocument(document, { preview: false })
-      const line = Math.max(1, Number(body.line) || 1)
-      const endLine = Math.max(line, Number(body.endLine) || line)
-      const start = new vscode.Position(line - 1, 0)
-      const end = document.lineAt(Math.min(endLine - 1, Math.max(0, document.lineCount - 1))).range.end
-      editor.selection = new vscode.Selection(start, end)
-      editor.revealRange(new vscode.Range(start, end), vscode.TextEditorRevealType.InCenterIfOutsideViewport)
       json(res, 200, { ok: true })
     } catch (error) {
       json(res, 500, { ok: false, error: String(error?.message ?? error) })
