@@ -41,6 +41,7 @@ test('host plugin registers its authenticated routes and reports a stopped state
   assert.equal(data.phase, 'stopped')
   assert.equal(data.version, '4.151.0')
   assert.equal(data.follow, true)
+  assert.equal(data.tool, true)
   const followGet = await routes.get('/api/dsh-code-server/follow').fetch(new Request('http://localhost/api/dsh-code-server/follow'))
   assert.deepEqual(await followGet.json(), { ok: true, follow: true })
   const followPost = await routes.get('/api/dsh-code-server/follow').fetch(new Request('http://localhost/api/dsh-code-server/follow', {

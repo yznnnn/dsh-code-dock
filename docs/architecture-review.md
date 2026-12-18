@@ -393,8 +393,10 @@ node --test --test-isolation=none test/*.test.mjs
   路由移除；`GET /health` 保留为探针（不是 action）。
 - `manager.editorAction(type, params)` 取代 `openAt` / `openDiff`；`/open-at` 路由与 follow-agent 都改走它。
 - 新增 DSH 工具 `code_server_open({ path, line?, endLine? })`（`lib/code-server-tool.js`，plain ToolDefinition，
-  不 import DSH 内部包）：要求 owner 会话一致且 manager running；相对路径按 workspace 解析；返回
-  `{ ok, path, line, endLine }`，渲染 "Opened path:line in Code Server."。由 `ctx.inject(['tools'], ...)`
-  用 `tools.register(...)` 注册，插件卸载时随 `ctx.effect` 清理。
+  不 import DSH 内部包）：要求 Code Server 标签已打开（owner 存在）且 manager running；相对路径按 workspace
+  解析；返回 `{ ok, path, line, endLine }`，渲染 "Opened path:line in Code Server."。`inject` 声明 `tools`，
+  在 apply 里用 `ctx.tools.register(...)` 注册（同其他 host 插件），插件卸载时随 `ctx.effect` 清理；`/status`
+  的 `tool` 字段反映是否注册成功。最初要求调用会话 === owner，但子代理有自己的 session id，实测会被拒
+  （"The Code Server tab belongs to another session"）；因此改为不限调用会话（子代理也可用）。
 - 单测 100 项通过（新增 editor-actions 归一化、code_server_open 工具单测；manager 的 openAt/openDiff
   单测改为 editorAction 的 open/diff 两种 action）。

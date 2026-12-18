@@ -20,7 +20,7 @@ const API = protocol.API_PREFIX
 const PACKAGE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const EXTENSION_DIR = path.join(PACKAGE_DIR, 'extension')
 
-export const inject = ['connection']
+export const inject = ['connection', 'tools']
 
 function token() {
   return randomBytes(24).toString('base64url')
@@ -52,6 +52,7 @@ export function apply(ctx, config = {}) {
   // Follow the agent: after a successful edit/write/apply_patch in the owner
   // session, reveal the changed lines and its before/after diff in code-server.
   let followAgent = true
+  let codeServerOpenRegistered = false
   const MAX_FOLLOW_DIFF_CHARS = 1_000_000
   let followQueue = Promise.resolve()
 
@@ -202,7 +203,7 @@ export function apply(ctx, config = {}) {
     : { sessionId: owner.sessionId, workspace: owner.workspace, at: owner.at }
 
   const routes = [
-    { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary(), follow: followAgent }) },
+    { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary(), follow: followAgent, tool: codeServerOpenRegistered }) },
     { path: `${API}/open`, methods: ['POST'], fetch: handleOpen },
     { path: `${API}/open-at`, methods: ['POST'], fetch: handleOpenAt },
     { path: `${API}/follow`, methods: ['GET', 'POST'], fetch: handleFollow },
@@ -219,13 +220,12 @@ export function apply(ctx, config = {}) {
 
   if (typeof ctx.on === 'function') ctx.on('tools/result', handleToolResult)
 
-  const registerTool = scope => {
-    const tools = scope.get('tools') ?? scope.tools
-    if (tools === undefined || typeof tools.register !== 'function') return
-    scope.effect(() => tools.register(createCodeServerOpenTool({ manager, getOwner: () => owner })), 'code-server open tool')
+  const tools = ctx.get('tools') ?? ctx.tools
+  if (tools !== undefined && typeof tools.register === 'function') {
+    ctx.effect(() => tools.register(createCodeServerOpenTool({ manager, getOwner: () => owner })), 'code-server open tool')
+    codeServerOpenRegistered = true
+    log('registered tool code_server_open')
   }
-  if (typeof ctx.inject === 'function') ctx.inject(['tools'], registerTool)
-  else registerTool(ctx)
 
   ctx.effect(() => () => {
     for (const dispose of disposers) {

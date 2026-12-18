@@ -39,14 +39,21 @@ test('code_server_open keeps absolute paths and defaults the line', async () => 
 test('code_server_open refuses when the Code Server tab is not available', async () => {
   const manager = fakeManager()
   const tool = createCodeServerOpenTool({ manager, getOwner: () => undefined })
-  await assert.rejects(tool.execute({ path: 'a.ts' }, execFor('s1')), /not open for this session/)
+  await assert.rejects(tool.execute({ path: 'a.ts' }, execFor('s1')), /not open/)
   assert.equal(manager.calls.length, 0)
 })
 
-test('code_server_open refuses another session and a stopped server', async () => {
+test('code_server_open works from any session (for example a subagent)', async () => {
   const manager = fakeManager()
   const tool = createCodeServerOpenTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
-  await assert.rejects(tool.execute({ path: 'a.ts' }, execFor('s2')), /another session/)
+  const value = await tool.execute({ path: 'a.ts', line: 2 }, execFor('subagent-session'))
+  assert.deepEqual(value, { ok: true, path: 'C:\\work\\a.ts', line: 2, endLine: 2 })
+  assert.equal(manager.calls.length, 1)
+})
+
+test('code_server_open refuses a stopped server and an empty path', async () => {
+  const manager = fakeManager()
+  const tool = createCodeServerOpenTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
   const stopped = createCodeServerOpenTool({ manager: fakeManager({ phase: 'stopped' }), getOwner: () => ({ sessionId: 's1' }) })
   await assert.rejects(stopped.execute({ path: 'a.ts' }, execFor('s1')), /not running/)
   await assert.rejects(tool.execute({ path: '' }, execFor('s1')), /path is required/)
