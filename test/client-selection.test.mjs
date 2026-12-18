@@ -20,7 +20,7 @@ function loadClient() {
   })
 }
 
-test('formats an inserted reference with only the absolute path and line range', () => {
+test('formats the fallback text with only the absolute path and line range', () => {
   const { markdownFor } = loadClient()
   const text = markdownFor({
     absolutePath: 'C:\\work\\src\\index.js',
@@ -37,6 +37,106 @@ test('formats an inserted reference with only the absolute path and line range',
     markdownFor({ absolutePath: '/work/src/index.js', startLine: 4, endLine: 4 }),
     '`/work/src/index.js:4`\n',
   )
+})
+
+test('builds a file reference chip labelled with the path tail and line range', () => {
+  const { selectionReference } = loadClient()
+  const reference = selectionReference({
+      absolutePath: 'C:\\work\\src\\index.js',
+      relativePath: 'src/index.js',
+      startLine: 9,
+      endLine: 21,
+      text: 'const secret = 1',
+    })
+  assert.deepEqual(JSON.parse(JSON.stringify(reference)), {
+      source: 'code-server-selection',
+      ref: '`C:\\work\\src\\index.js:9-21`',
+      label: 'index.js 9-21',
+      appearance: 'file',
+      clipboardText: '`C:\\work\\src\\index.js:9-21`',
+    })
+  assert.equal(
+    selectionReference({ absolutePath: '/work/src/index.js', startLine: 4, endLine: 4 }).label,
+    'index.js 4',
+  )
+  assert.equal(
+    selectionReference({ absolutePath: '/work/some-dir/file.test.ts', startLine: 7, endLine: 8 }).label,
+    'file.test.ts 7-8',
+  )
+})
+
+test('inserts a file reference chip through the session input facade', () => {
+  const { insertSelection } = loadClient()
+  const added = []
+  const sessionInput = {
+    canInsertReferences: () => true,
+    addReferences(references) {
+      added.push(...references)
+      return true
+    },
+    focus() {
+      throw new Error('should not change focus')
+    },
+  }
+  const inputActions = {
+    insertText() {
+      throw new Error('should not use the text fallback')
+    },
+  }
+  const event = { absolutePath: '/work/src/index.js', startLine: 9, endLine: 21, text: 'raw text' }
+  assert.equal(insertSelection(inputActions, event, sessionInput), true)
+  assert.deepEqual(JSON.parse(JSON.stringify(added)), [{
+    source: 'code-server-selection',
+    ref: '`/work/src/index.js:9-21`',
+    label: 'index.js 9-21',
+    appearance: 'file',
+    clipboardText: '`/work/src/index.js:9-21`',
+  }])
+})
+
+test('waits for an editable composer before adding a reference chip', () => {
+  const { insertSelection } = loadClient()
+  const calls = []
+  const sessionInput = {
+    canInsertReferences: () => false,
+    addReferences() {
+      calls.push('addReferences')
+      return true
+    },
+  }
+  const inputActions = {
+    captureInsertion: () => ({}),
+    insertText() {
+      calls.push('insertText')
+      return true
+    },
+  }
+  assert.equal(
+    insertSelection(inputActions, { absolutePath: '/work/a.js', startLine: 1, endLine: 2 }, sessionInput),
+    false,
+  )
+  assert.deepEqual(calls, [])
+})
+
+test('does not fall back to plain text when reference insertion is refused', () => {
+  const { insertSelection } = loadClient()
+  let textCalls = 0
+  const sessionInput = {
+    canInsertReferences: () => true,
+    addReferences: () => false,
+  }
+  const inputActions = {
+    captureInsertion: () => ({}),
+    insertText: () => {
+      textCalls += 1
+      return true
+    },
+  }
+  assert.equal(
+    insertSelection(inputActions, { absolutePath: '/work/a.js', startLine: 1, endLine: 2 }, sessionInput),
+    false,
+  )
+  assert.equal(textCalls, 0)
 })
 
 test('inserts the reference through the guarded insertion API without the selected code', () => {
@@ -90,4 +190,52 @@ test('falls back to quoting the reference when insertText is unavailable', () =>
     true,
   )
   assert.deepEqual(quoted, ['`/work/a.js:1-2`\n'])
+})
+
+test('registers a selection reference source with a codec and file preview', async () => {
+  const client = loadClient()
+  let source
+  const opened = []
+  const services = {
+    slots: {
+      inject: (_key, callback) => {
+        callback()
+        return () => {}
+      },
+      register: () => () => {},
+    },
+    sidebarRightTabs: { register: () => () => {} },
+    locale: { bind: () => key => key, register: () => () => {} },
+    inputTriggers: {
+      registerSource(value) {
+        source = value
+        return () => {}
+      },
+    },
+    sidebarRight: { openResource: address => opened.push(address) },
+  }
+  const ctx = {
+    get(name) { return services[name] },
+    effect(callback) {
+      callback()
+      return () => {}
+    },
+    inject(_deps, callback) { callback(ctx) },
+  }
+  client.apply(ctx)
+  assert.equal(source.trigger, '@')
+  assert.equal(source.name, 'code-server-selection')
+  assert.equal(source.showGroupTitle, false)
+  assert.deepEqual(Array.from(await source.candidates()), [])
+  assert.equal(source.codec.clipboardText('`C:\\work\\index.js:9-21`'), '`C:\\work\\index.js:9-21`')
+  assert.equal(await source.codec.serialize('`C:\\work\\index.js:9-21`'), '`C:\\work\\index.js:9-21`')
+  assert.equal(
+    source.openReference({ sessionId: 'session-1' }, { ref: '`C:\\work\\src\\index.js:9-21`', appearance: 'file' }),
+    true,
+  )
+  assert.deepEqual(opened, ['dsh-resource://file/session/session-1/C:/work/src/index.js'])
+  assert.equal(
+    source.openReference({ sessionId: 'session-1' }, { ref: 'x', appearance: 'session' }),
+    false,
+  )
 })

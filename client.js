@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-code-server'
     const TAB_ID = `${PACKAGE}/code-server`
     const KIND = 'code-server'
+    const SELECTION_SOURCE = 'code-server-selection'
     const API = '/api/dsh-code-server'
     const LOCALE_NAMESPACE = 'dshCodeDock'
     const GUIDE_COPY = {
@@ -52,13 +53,44 @@ window.__ModuleLoader__.load({
       return event.startLine === event.endLine ? `${event.startLine}` : `${event.startLine}-${event.endLine}`
     }
 
-    function markdownFor(event) {
-      const path = event.absolutePath || event.relativePath || 'selection'
-      return `\`${path}:${lineRange(event)}\`\n`
+    function selectionPath(event) {
+      return event.absolutePath || event.relativePath || 'selection'
     }
 
-    function insertSelection(inputActions, event) {
-      if (inputActions === undefined || event === null || typeof event !== 'object') return false
+    function pathTail(path) {
+      const trimmed = String(path).replace(/[\\/]+$/, '')
+      const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+      return trimmed.slice(cut + 1) || trimmed
+    }
+
+    function referenceText(event) {
+      return `\`${selectionPath(event)}:${lineRange(event)}\``
+    }
+
+    function markdownFor(event) {
+      return `${referenceText(event)}\n`
+    }
+
+    function selectionReference(event) {
+      const text = referenceText(event)
+      return {
+        source: SELECTION_SOURCE,
+        ref: text,
+        label: `${pathTail(selectionPath(event))} ${lineRange(event)}`,
+        appearance: 'file',
+        clipboardText: text,
+      }
+    }
+
+    function insertSelection(inputActions, event, sessionInput) {
+      if (event === null || typeof event !== 'object') return false
+      if (sessionInput !== undefined && typeof sessionInput.addReferences === 'function') {
+        try {
+          if (typeof sessionInput.canInsertReferences === 'function' && sessionInput.canInsertReferences() !== true) return false
+          return sessionInput.addReferences([selectionReference(event)]) === true
+        } catch { return false }
+      }
+      if (inputActions === undefined) return false
       const reference = markdownFor(event)
       try {
         if (typeof inputActions.captureInsertion === 'function' && typeof inputActions.insertText === 'function') {
@@ -70,6 +102,45 @@ window.__ModuleLoader__.load({
         }
       } catch { /* fall through */ }
       return false
+    }
+
+    let hostContext
+    let selectionSourceRegistered = false
+
+    function sessionInputFor(sessionId) {
+      if (!selectionSourceRegistered || hostContext === undefined || sessionId === undefined) return undefined
+      try {
+        const sessions = hostContext.get('sessions')
+        const conversation = hostContext.get('conversation')
+        const binding = sessions?.binding?.(sessionId)
+        if (binding === undefined || typeof conversation?.input?.for !== 'function') return undefined
+        return conversation.input.for(binding.ctx)
+      } catch { return undefined }
+    }
+
+    function fileAddressFor(sessionId, path) {
+      const encode = segment => encodeURIComponent(segment).replace(/%3A/gi, ':')
+      const normalized = String(path).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+      return `dsh-resource://file/session/${encode(sessionId)}/${normalized.split('/').map(encode).join('/')}`
+    }
+
+    function pathFromReference(ref) {
+      let text = String(ref)
+      if (text.startsWith('`') && text.endsWith('`')) text = text.slice(1, -1)
+      const match = /^(.*):\d+(?:-\d+)?$/.exec(text)
+      return match === null ? text : match[1]
+    }
+
+    function openSelectionReference(session, reference) {
+      if (reference?.appearance !== 'file') return false
+      try {
+        const sidebar = hostContext?.get('sidebarRight')
+        if (typeof sidebar?.openResource !== 'function') return false
+        const path = pathFromReference(reference.ref)
+        if (path === '') return false
+        sidebar.openResource(fileAddressFor(session.sessionId, path))
+        return true
+      } catch { return false }
     }
 
     function CodeServerBody(props) {
@@ -123,7 +194,7 @@ window.__ModuleLoader__.load({
               let last = 0
               let failed = false
               for (const event of data.events ?? []) {
-                if (insertSelection(inputActions, event)) {
+                if (insertSelection(inputActions, event, sessionInputFor(props.sessionId))) {
                   last = event.seq
                 } else {
                   failed = true
@@ -149,7 +220,7 @@ window.__ModuleLoader__.load({
         }
         void loop()
         return () => { cancelled = true; controller.abort() }
-      }, [visible, frameUrl, inputActions])
+      }, [visible, frameUrl, inputActions, props.sessionId])
 
       React.useEffect(() => {
         if (status.phase !== 'starting' || frameUrl !== '') return
@@ -209,12 +280,14 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'sidebarRightTabs', 'locale'],
       markdownFor,
+      selectionReference,
       insertSelection,
       apply(ctx) {
         const slots = ctx.get('slots') ?? ctx.slots
         const tabs = ctx.get('sidebarRightTabs') ?? ctx.sidebarRightTabs
         const locale = ctx.get('locale') ?? ctx.locale
         if (slots === undefined || tabs === undefined || locale === undefined) return
+        hostContext = ctx
         const t = locale.bind(LOCALE_NAMESPACE)
         ctx.effect(() => locale.register(LOCALE_NAMESPACE, GUIDE_COPY), 'code-server copy')
         ctx.effect(() => tabs.register({
@@ -234,6 +307,35 @@ window.__ModuleLoader__.load({
           name: 'sidebar.right.pane.tab',
           key: TAB_ID,
         }, CodeServerBody)), 'code-server tab body')
+
+        const registerSelectionSource = scope => {
+          const inputTriggers = scope.get('inputTriggers')
+          if (inputTriggers === undefined || typeof inputTriggers.registerSource !== 'function') return
+          scope.effect(() => {
+            const dispose = inputTriggers.registerSource({
+              trigger: '@',
+              name: SELECTION_SOURCE,
+              showGroupTitle: false,
+              candidates: async () => [],
+              onPick: () => undefined,
+              codec: {
+                clipboardText: ref => ref,
+                serialize: ref => Promise.resolve(ref),
+              },
+              openReference: openSelectionReference,
+            })
+            selectionSourceRegistered = true
+            return () => {
+              selectionSourceRegistered = false
+              dispose()
+            }
+          }, 'code-server selection reference source')
+        }
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['inputTriggers'], registerSelectionSource)
+        } else {
+          registerSelectionSource(ctx)
+        }
       },
     }
   },
