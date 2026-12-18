@@ -119,3 +119,47 @@ test('returns bridge handler JSON and maps handler errors', { timeout: 20_000 },
     await new Promise(resolve => upstream.close(() => resolve()))
   }
 })
+
+test('injects the drag bridge into HTML responses and serves its script', { timeout: 20_000 }, async () => {
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<!doctype html><html><body>workbench</body></html>')
+    } else if (req.url === '/plain') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('<html></html>')
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  const upstreamPort = await listen(upstream)
+  const gateway = await listenGateway({
+    token: 'gateway-token',
+    bridgeToken: 'bridge-token',
+    upstreamPort,
+    onEvent: async () => {},
+  })
+  try {
+    const page = await fetch(`${gateway.origin}/g/gateway-token/`)
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.ok(html.includes('<script src="/g/gateway-token/__dsh-drag-bridge.js"></script>'))
+    assert.ok(html.includes('</body>'))
+
+    const plain = await fetch(`${gateway.origin}/g/gateway-token/plain`)
+    assert.equal(await plain.text(), '<html></html>')
+
+    const script = await fetch(`${gateway.origin}/g/gateway-token/__dsh-drag-bridge.js`)
+    assert.equal(script.status, 200)
+    assert.match(script.headers.get('content-type'), /javascript/)
+    const source = await script.text()
+    assert.ok(source.includes('dsh-code-server-drag'))
+    assert.ok(source.includes("addEventListener('dragstart'"))
+    assert.ok(source.includes("addEventListener('dragend'"))
+  } finally {
+    upstream.closeAllConnections?.()
+    await gateway.close()
+    await new Promise(resolve => upstream.close(() => resolve()))
+  }
+})

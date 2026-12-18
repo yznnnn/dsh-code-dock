@@ -22,7 +22,7 @@
 - 在编辑器中选中文本后按 `Ctrl+Alt+D`（macOS 为 `Cmd+Alt+D`）或使用编辑器右键菜单，把文件的绝对路径和行号范围以文件引用 chip 插入当前 DSH 草稿（显示为“文件名 行号范围”，不包含选中的原始文本）；
 - 没有选区时发送当前行；
 - 选区只插入草稿，不会自动发送。
-- 支持从 code-server 资源管理器拖拽文件或目录、或拖拽已打开的编辑器标签到 DSH 草稿，插入文件/目录引用 chip（显示路径尾文件名或目录名，文件/目录图标）。
+- 支持从 code-server 资源管理器拖拽文件或目录、或拖拽已打开的编辑器标签到 DSH 草稿，插入文件/目录引用 chip（显示路径尾文件名或目录名，文件/目录图标）；通过网关注入 code-server 页面的桥接脚本转发 dragstart/dragend 与指针坐标（Electron 中跨 iframe 的 HTML5 drag 事件不会到达父页面）。
 - 在 code-server 的“源代码管理”标题栏提供闪光图标按钮：点击后弹出输入框，可填写对 commit 文本的要求（可留空）；自动读取当前 Git 仓库的分支、最近提交风格、staged 改动（没有 staged 改动时回退到工作区改动和未跟踪文件列表），发给 DSH Host，用当前 DSH 会话所选的模型生成 commit message，并写回 Git 提交输入框；只回填，不暂存、不提交。生成语言默认跟随 code-server 当前界面语言（`vscode.env.language`）；用户要求中明确指定语言时以用户要求为准。
 
 ## 使用
@@ -83,13 +83,13 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 
 ## 当前验证状态
 
-- 单元测试：`npm test`，49 项通过（含 21 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析等）；
+- 单元测试：`npm test`，53 项通过（含 24 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析、`vscode-remote://` URI 等）；
 - commit message 生成：新增 10 项单测覆盖 Host 请求校验、提示词与输出清理、当前会话模型调用、Git 上下文收集和 bridge 响应；重启 DSH 后生效，code-server 启动时会自动安装 0.4.1 VSIX；
 - DSH Host 插件：`include:dsh-code-server` 已激活；
 - DSH Client：`sidebar.right.pane.tab` 已注册 `@local/dsh-code-server/code-server`；
 - 已通过插件下载器从中科大 USTC 镜像下载 `4.150.0` 并完成 SHA-256 校验（`dc56d4d0d4d6cff4af4e838b6f16401ac75c363328ffc87a374f84505e2fb6c4`），安装到 `~/.dsh/code-server/versions/4.150.0-windows-amd64`；
 - 选区插入：单测覆盖扩展 payload、Host 归一化、Client 引用 chip 与 source codec。已通过 plugin_manager 重载 Host 插件并用 DevTools 刷新页面；code-server 自动安装并激活 0.4.1 VSIX。CUA 复测 Ctrl+Alt+D（`selection-payload.test.mjs:21`）后草稿显示文件引用 chip `selection-payload.test.mjs 21`（file 图标），client 侧改动经 client-hmr 自动替换，随后撤销清空草稿。
-- 拖拽引用：单测覆盖 code-server 的 `CodeFiles`/`CodeEditors`/`ResourceURLs`/`application/vnd.code.uri-list` 解析（explorer 文件、目录、编辑器标签、带空格路径）；在真实 DSH 页用合成 DataTransfer 触发 dragenter/dragover/drop，验证 explorer 文件 → `gateway.test.mjs` chip、目录 → `test/` chip、编辑器标签 → `gateway.test.mjs` chip，随后撤销清空草稿。CUA 窗口级模拟鼠标拖拽未能触发 Electron 的 HTML5 DnD（退化为点击），真实鼠标拖拽尚未端到端验证。
+- 拖拽引用：单测覆盖 code-server 的 `CodeFiles`/`CodeEditors`/`ResourceURLs`/`application/vnd.code.uri-list` 解析（explorer 文件、目录、编辑器标签、带空格路径、`vscode-remote://` URI 与 uri-list 目录分类）；网关单测覆盖 HTML 注入与 bridge 脚本。CUA 窗口级模拟鼠标拖拽无法触发 Electron 的 HTML5 DnD，因此网关向 code-server 页面注入桥接脚本，用 postMessage 转发 dragstart/dragend 与指针坐标；真实拖拽实测发现 code-server 使用 `vscode-remote://` URI（不是 `file://`），导致 label 为 undefined，已修复并用捕获到的真实 payload 重放验证为 `README.md` chip（随后撤销清空草稿）。
 - Windows 上 code-server 的 `folder` 参数使用 `/C:/...` 前导斜杠形式，避免 `C:` 被 URI 解析成 scheme 而导致 Explorer 路径重复、文件列表为空；
 - 默认 Workspace Trust 已关闭：启动前写入 code-server 用户设置 `security.workspace.trust.enabled=false`（不使用 `--disable-workspace-trust` 启动参数）；CUA 复测重启后不再出现 Trust 提示，Explorer 文件列表正常。
 - 默认关闭 code-server/VS Code 内置 AI 功能：启动前写入官方设置 `chat.disableAIFeatures=true`，隐藏 Chat、Agent 和 Copilot UI，并禁用内置 Copilot 扩展；如果用户已显式设置该键，则保留用户值。

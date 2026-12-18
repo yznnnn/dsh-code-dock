@@ -325,3 +325,55 @@ test('ignores drags that do not come from code-server', () => {
   assert.deepEqual(Array.from(dragReferencesFor(fakeTransfer({ 'text/plain': 'hello' }))), [])
   assert.deepEqual(Array.from(dragReferencesFor(null)), [])
 })
+
+test('resolves vscode-remote drag URIs from code-server', () => {
+  const { dragReferencesFor } = loadClient()
+  const readme = 'vscode-remote://127.0.0.1:63184/c%3A/Users/yzn/project/dsh-code-server/README.md'
+  const refs = dragReferencesFor(fakeTransfer({
+    types: ['text/plain', 'resourceurls', 'codeeditors', 'text/uri-list', 'application/vnd.code.uri-list'],
+    ResourceURLs: JSON.stringify([readme]),
+    CodeEditors: '[]',
+    'application/vnd.code.uri-list': readme,
+    'text/uri-list': readme,
+    'text/plain': 'README.md',
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)), [{
+    source: 'reference',
+    ref: '@c:/Users/yzn/project/dsh-code-server/README.md',
+    label: 'README.md',
+    appearance: 'file',
+    clipboardText: '@c:/Users/yzn/project/dsh-code-server/README.md',
+  }])
+})
+
+test('treats uri-list entries missing from file hints as directories', () => {
+  const { dragReferencesFor } = loadClient()
+  const dir = 'vscode-remote://127.0.0.1:63184/c%3A/Users/yzn/project/dsh-code-server/test'
+  const refs = dragReferencesFor(fakeTransfer({
+    types: ['text/plain', 'text/uri-list', 'application/vnd.code.uri-list'],
+    'application/vnd.code.uri-list': dir,
+    'text/plain': 'test',
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)), [{
+    source: 'reference',
+    ref: '@c:/Users/yzn/project/dsh-code-server/test/',
+    label: 'test/',
+    appearance: 'folder',
+    clipboardText: '@c:/Users/yzn/project/dsh-code-server/test/',
+  }])
+})
+
+test('classifies mixed uri-list entries using the file hints', () => {
+  const { dragReferencesFor } = loadClient()
+  const dir = 'vscode-remote://127.0.0.1:63184/c%3A/Users/yzn/project/dsh-code-server/test'
+  const file = 'vscode-remote://127.0.0.1:63184/c%3A/Users/yzn/project/dsh-code-server/README.md'
+  const refs = dragReferencesFor(fakeTransfer({
+    types: ['resourceurls', 'application/vnd.code.uri-list'],
+    ResourceURLs: JSON.stringify([file]),
+    'application/vnd.code.uri-list': `${dir}\r\n${file}`,
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)).map(ref => [ref.label, ref.appearance]), [
+    ['test/', 'folder'],
+    ['README.md', 'file'],
+  ])
+})

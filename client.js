@@ -150,14 +150,16 @@ window.__ModuleLoader__.load({
     }
 
     function fileUriToPath(uri) {
-      if (typeof uri !== 'string' || !uri.startsWith('file:')) return undefined
-      let rest = uri.slice(5).split(/[?#]/)[0]
+      if (typeof uri !== 'string') return undefined
+      const remote = uri.startsWith('vscode-remote:')
+      if (!remote && !uri.startsWith('file:')) return undefined
+      let rest = uri.slice(remote ? 'vscode-remote:'.length : 5).split(/[?#]/)[0]
       if (rest.startsWith('//')) {
         rest = rest.slice(2)
         const slash = rest.indexOf('/')
         const host = slash < 0 ? rest : rest.slice(0, slash)
         rest = slash < 0 ? '' : rest.slice(slash)
-        if (host !== '' && host.toLowerCase() !== 'localhost') {
+        if (!remote && host !== '' && host.toLowerCase() !== 'localhost') {
           try { return decodeURIComponent(`//${host}${rest}`) } catch { return undefined }
         }
       }
@@ -222,12 +224,27 @@ window.__ModuleLoader__.load({
         for (const path of codeFiles) add(path, !fileKeys.has(pathKey(path)))
         for (const path of fileHints) add(path, false)
       } else {
+        const uriPaths = parseUriList(read('application/vnd.code.uri-list'))
+          .map(fileUriToPath)
+          .filter(path => typeof path === 'string' && path !== '')
+        for (const path of uriPaths) add(path, !fileKeys.has(pathKey(path)))
         for (const path of fileHints) add(path, false)
-        if (references.length === 0) {
-          for (const uri of parseUriList(read('application/vnd.code.uri-list'))) add(fileUriToPath(uri), false)
-        }
       }
       return references
+    }
+
+    function dragPayloadTransfer(payload) {
+      const data = payload !== null && typeof payload === 'object' ? payload : {}
+      const map = {
+        codefiles: data.codeFiles ?? '',
+        codeeditors: data.codeEditors ?? '',
+        resourceurls: data.resourceUrls ?? '',
+        'application/vnd.code.uri-list': data.uriList ?? '',
+      }
+      return {
+        types: Array.isArray(data.types) ? data.types : [],
+        getData(type) { return map[String(type).toLowerCase()] ?? '' },
+      }
     }
 
     function installComposerDrops(doc, composerCards, handleDrop) {
@@ -445,6 +462,7 @@ window.__ModuleLoader__.load({
 
         const composerCards = new Map()
         let uninstallComposerDrops
+        let lastDocumentDropAt = 0
         const handleComposerDrop = (sessionId, transfer) => {
           const references = dragReferencesFor(transfer)
           if (references.length === 0) return
@@ -454,6 +472,7 @@ window.__ModuleLoader__.load({
             if (typeof input.canInsertReferences === 'function' && input.canInsertReferences() !== true) return
             input.focus?.()
             input.addReferences(references)
+            lastDocumentDropAt = Date.now()
           } catch { /* ignore */ }
         }
         const registerComposer = (card, sessionId) => {
@@ -481,6 +500,48 @@ window.__ModuleLoader__.load({
           id: 'code-server.drop',
           inject: () => ({ registerComposer }),
         }, ComposerDropProbe)), 'code-server composer drop probe')
+
+        let activeDrag
+        const onDragMessage = event => {
+          const data = event.data
+          if (data === null || typeof data !== 'object' || data.dshCodeServerDrag !== 'dsh-code-server-drag') return
+          if (data.phase === 'start') {
+            activeDrag = { source: event.source, payload: data.payload }
+            return
+          }
+          if (data.phase === 'over') {
+            if (activeDrag !== undefined) activeDrag.last = data
+            return
+          }
+          if (data.phase !== 'end') return
+          const drag = activeDrag
+          activeDrag = undefined
+          if (drag === undefined || Date.now() - lastDocumentDropAt < 1000) return
+          try {
+            const frame = Array.from(document.querySelectorAll('iframe')).find(element => element.contentWindow === event.source)
+            if (frame === undefined) return
+            const rect = frame.getBoundingClientRect()
+            const x = rect.left + Number(data.clientX)
+            const y = rect.top + Number(data.clientY)
+            const target = document.elementFromPoint(x, y)
+            const card = target?.closest?.('[data-composer-card]')
+            const sessionId = card ? composerCards.get(card) : undefined
+            if (sessionId === undefined) return
+            const references = dragReferencesFor(dragPayloadTransfer(drag.payload))
+            if (references.length === 0) return
+            const input = sessionInputFor(sessionId)
+            if (input === undefined || typeof input.addReferences !== 'function') return
+            if (typeof input.canInsertReferences === 'function' && input.canInsertReferences() !== true) return
+            input.focus?.()
+            input.addReferences(references)
+          } catch (error) {
+            console.log('[dsh-code-server] drag end error', String(error))
+          }
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('message', onDragMessage)
+          ctx.effect(() => () => window.removeEventListener('message', onDragMessage), 'code-server drag bridge')
+        }
 
         const registerSelectionSource = scope => {
           const inputTriggers = scope.get('inputTriggers')
