@@ -51,7 +51,8 @@ test('proxies HTTP and WebSocket under a path token and receives bridge events',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'selection', text: 'hello' }),
     })
-    assert.equal(bridge.status, 204)
+    assert.equal(bridge.status, 200)
+    assert.deepEqual(await bridge.json(), { ok: true, result: { received: true } })
     assert.deepEqual(received, [{ type: 'selection', text: 'hello' }])
 
     const socket = net.connect(gateway.port, '127.0.0.1')
@@ -91,7 +92,7 @@ test('returns bridge handler JSON and maps handler errors', { timeout: 20_000 },
     bridgeToken: 'bridge-token',
     upstreamPort,
     onEvent: async payload => {
-      if (payload.type === 'generateCommitMessage') return { ok: true, message: 'feat: test' }
+      if (payload.type === 'generateCommitMessage') return { message: 'feat: test' }
       const error = new Error('no active session')
       error.status = 409
       throw error
@@ -104,7 +105,7 @@ test('returns bridge handler JSON and maps handler errors', { timeout: 20_000 },
       body: JSON.stringify({ type: 'generateCommitMessage' }),
     })
     assert.equal(ok.status, 200)
-    assert.deepEqual(await ok.json(), { ok: true, message: 'feat: test' })
+    assert.deepEqual(await ok.json(), { ok: true, result: { message: 'feat: test' } })
 
     const conflict = await fetch(`${gateway.origin}/bridge/bridge-token`, {
       method: 'POST',

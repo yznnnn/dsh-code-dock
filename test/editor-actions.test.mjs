@@ -41,6 +41,10 @@ test('normalizes diff actions', () => {
   })
 })
 
+test('normalizes the state query action', () => {
+  assert.deepEqual(normalizeEditorAction({ type: 'state' }), { type: 'state' })
+})
+
 test('rejects malformed and unknown editor actions', () => {
   assert.throws(() => normalizeEditorAction(null), /object/)
   assert.throws(() => normalizeEditorAction([]), /object/)

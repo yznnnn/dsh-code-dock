@@ -3,7 +3,7 @@
 /**
  * Host→extension editor actions.
  *
- * The control server accepts one POST /action envelope: `{ type, ...params }`.
+ * The control server accepts one POST /request envelope: `{ type, ...params }`.
  * This module is the single validation/dispatch boundary: it narrows the
  * payload to a known action and normalizes its fields so the HTTP handler can
  * switch on `type` without trusting the request shape.
@@ -26,6 +26,7 @@ function normalizeEditorAction(payload) {
     }
     return { type: 'diff', path: payload.path, before: payload.before, after: payload.after }
   }
+  if (payload.type === 'state') return { type: 'state' }
   throw new Error(`unsupported editor action: ${String(payload.type)}`)
 }
 

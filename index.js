@@ -7,7 +7,7 @@ import path from 'node:path'
 import protocol from './extension/shared/protocol.cjs'
 import { generateCommitMessage, normalizeCommitMessageRequest } from './lib/commit-message.js'
 import { createCodeServerManager } from './lib/code-server-manager.js'
-import { createCodeServerOpenTool } from './lib/code-server-tool.js'
+import { createCodeServerContextTool, createCodeServerOpenTool } from './lib/code-server-tool.js'
 import { statusError } from './lib/errors.js'
 import { eventAcceptor } from './lib/event-routing.js'
 import { SelectionEvents } from './lib/events.js'
@@ -110,7 +110,7 @@ export function apply(ctx, config = {}) {
     const selection = sessionModel.resolve(owner.sessionId)
     const message = await generateCommitMessage({ sessionModel, selection, request, sessionId: owner.sessionId, signal })
     log(`generated commit message with ${selection.provider}/${selection.model}`)
-    return { ok: true, message }
+    return { message }
   }
 
   async function handleOpenAt(request) {
@@ -129,7 +129,7 @@ export function apply(ctx, config = {}) {
     const absolutePath = path.isAbsolute(openRequest.path)
       ? openRequest.path
       : path.resolve(status.workspace ?? '', openRequest.path)
-    await manager.editorAction('open', { path: absolutePath, line: openRequest.line, endLine: openRequest.endLine })
+    await manager.editorRequest('open', { path: absolutePath, line: openRequest.line, endLine: openRequest.endLine })
     return json({ ok: true })
   }
 
@@ -145,9 +145,9 @@ export function apply(ctx, config = {}) {
 
   async function followEdit(edit, range) {
     try {
-      await manager.editorAction('open', { path: edit.path, line: range.startLine, endLine: range.endLine })
+      await manager.editorRequest('open', { path: edit.path, line: range.startLine, endLine: range.endLine })
       if (edit.before !== null && edit.before !== edit.after && edit.before.length + edit.after.length <= MAX_FOLLOW_DIFF_CHARS) {
-        await manager.editorAction('diff', { path: edit.path, before: edit.before, after: edit.after })
+        await manager.editorRequest('diff', { path: edit.path, before: edit.before, after: edit.after })
       }
     } catch (error) {
       log(`follow agent failed for ${edit.path}: ${String(error?.message ?? error)}`)
@@ -223,8 +223,9 @@ export function apply(ctx, config = {}) {
   const tools = ctx.get('tools') ?? ctx.tools
   if (tools !== undefined && typeof tools.register === 'function') {
     ctx.effect(() => tools.register(createCodeServerOpenTool({ manager, getOwner: () => owner })), 'code-server open tool')
+    ctx.effect(() => tools.register(createCodeServerContextTool({ manager, getOwner: () => owner })), 'code-server context tool')
     codeServerOpenRegistered = true
-    log('registered tool code_server_open')
+    log('registered tools code_server_open, code_server_context')
   }
 
   ctx.effect(() => () => {

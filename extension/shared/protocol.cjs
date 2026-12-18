@@ -21,6 +21,33 @@ const MESSAGE_TYPES = Object.freeze({
   generateCommitMessage: 'generateCommitMessage',
 })
 
+/**
+ * Unified request model for both directions.
+ *
+ * Every request is an envelope `{ type, ...payload }` and every response is
+ * `{ ok: true, result? }` or `{ ok: false, error }`. The kind says what a
+ * successful response means:
+ *
+ * - `command` — the side effect ran (result is optional execution detail)
+ * - `query`   — result is the requested data
+ * - `notify`  — result is the acknowledgement `{ received: true }`
+ *
+ * Host → extension requests travel over the extension's control server
+ * (`POST /request`); extension → Host requests travel over the gateway bridge.
+ */
+const REQUEST_TYPES = Object.freeze({
+  open: { direction: 'host-to-extension', kind: 'command' },
+  diff: { direction: 'host-to-extension', kind: 'command' },
+  state: { direction: 'host-to-extension', kind: 'query' },
+  selection: { direction: 'extension-to-host', kind: 'notify' },
+  generateCommitMessage: { direction: 'extension-to-host', kind: 'query' },
+})
+
+/** Look up one request type's direction and kind; undefined for unknown types. */
+function requestSpec(type) {
+  return typeof type === 'string' && Object.hasOwn(REQUEST_TYPES, type) ? REQUEST_TYPES[type] : undefined
+}
+
 const ENV_NAMES = Object.freeze({
   eventUrl: 'DSH_CODE_SERVER_EVENT_URL',
   controlPort: 'DSH_CODE_SERVER_CONTROL_PORT',
@@ -156,6 +183,8 @@ function normalizeOpenAtRequest(payload) {
 module.exports = {
   API_PREFIX,
   MESSAGE_TYPES,
+  REQUEST_TYPES,
+  requestSpec,
   ENV_NAMES,
   LIMITS,
   DRAG_TYPES,

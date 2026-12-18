@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { CODE_SERVER_OPEN_TOOL, createCodeServerOpenTool } from '../lib/code-server-tool.js'
+import {
+  CODE_SERVER_CONTEXT_TOOL,
+  CODE_SERVER_OPEN_TOOL,
+  createCodeServerContextTool,
+  createCodeServerOpenTool,
+} from '../lib/code-server-tool.js'
 
-function fakeManager({ phase = 'running', workspace = 'C:\\work' } = {}) {
+function fakeManager({ phase = 'running', workspace = 'C:\\work', state = { active: null, editors: [] } } = {}) {
   const calls = []
   return {
     calls,
     status: () => ({ phase, workspace }),
-    editorAction: async (type, params) => {
+    editorRequest: async (type, params) => {
       calls.push({ type, params })
-      return { ok: true }
+      return type === 'state' ? state : undefined
     },
   }
 }
@@ -58,4 +63,34 @@ test('code_server_open refuses a stopped server and an empty path', async () => 
   await assert.rejects(stopped.execute({ path: 'a.ts' }, execFor('s1')), /not running/)
   await assert.rejects(tool.execute({ path: '' }, execFor('s1')), /path is required/)
   assert.equal(manager.calls.length, 0)
+})
+
+test('code_server_context returns the active editor state from the state query', async () => {
+  const state = {
+    active: { path: 'C:\\work\\a.ts', languageId: 'typescript', isDirty: true, selection: { startLine: 2, endLine: 4 } },
+    editors: ['C:\\work\\a.ts'],
+  }
+  const manager = fakeManager({ state })
+  const tool = createCodeServerContextTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  assert.equal(tool.name, CODE_SERVER_CONTEXT_TOOL)
+  const value = await tool.execute({}, execFor('s1'))
+  assert.deepEqual(value, state)
+  assert.deepEqual(manager.calls, [{ type: 'state', params: undefined }])
+  assert.match(tool.output.render({}, value)[0].text, /Active editor: C:\\work\\a\.ts/)
+  assert.match(tool.output.render({}, value)[0].text, /unsaved/)
+})
+
+test('code_server_context renders a state with no active editor', async () => {
+  const manager = fakeManager({ state: { active: null, editors: [] } })
+  const tool = createCodeServerContextTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  const value = await tool.execute({}, execFor('s1'))
+  assert.match(tool.output.render({}, value)[0].text, /No active text editor/)
+})
+
+test('code_server_context refuses when Code Server is not open or not running', async () => {
+  const manager = fakeManager()
+  const tool = createCodeServerContextTool({ manager, getOwner: () => undefined })
+  await assert.rejects(tool.execute({}, execFor('s1')), /not open/)
+  const stopped = createCodeServerContextTool({ manager: fakeManager({ phase: 'stopped' }), getOwner: () => ({ sessionId: 's1' }) })
+  await assert.rejects(stopped.execute({}, execFor('s1')), /not running/)
 })

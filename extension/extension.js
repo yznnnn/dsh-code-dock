@@ -111,10 +111,11 @@ async function requestCommitMessage(request, token) {
       data = await response.json()
     } catch { /* non-json */ }
     if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
-    if (typeof data?.message !== 'string' || data.message.trim() === '') {
+    const message = data?.result?.message
+    if (typeof message !== 'string' || message.trim() === '') {
       throw new Error('DSH returned an empty commit message')
     }
-    return data.message
+    return message
   } catch (error) {
     if (timedOut) throw new Error('timed out while waiting for DSH')
     throw error
@@ -204,6 +205,28 @@ function json(res, status, value) {
   res.end(JSON.stringify(value))
 }
 
+function readEditorState() {
+  const editor = vscode.window.activeTextEditor
+  const active = editor === undefined
+    ? null
+    : {
+        path: editor.document.uri.fsPath,
+        languageId: editor.document.languageId,
+        isDirty: editor.document.isDirty,
+        selection: {
+          startLine: editor.selection.start.line + 1,
+          endLine: editor.selection.end.line + 1,
+        },
+      }
+  const editors = []
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      if (tab.input instanceof vscode.TabInputText) editors.push(tab.input.uri.fsPath)
+    }
+  }
+  return { active, editors }
+}
+
 function startControlServer(port, token) {
   controlServer = http.createServer(async (req, res) => {
     try {
@@ -215,7 +238,7 @@ function startControlServer(port, token) {
         json(res, 200, { ok: true, pid: process.pid })
         return
       }
-      if (req.method !== 'POST' || req.url !== '/action') {
+      if (req.method !== 'POST' || req.url !== '/request') {
         json(res, 404, { ok: false, error: 'not found' })
         return
       }
@@ -225,6 +248,7 @@ function startControlServer(port, token) {
         json(res, 400, { ok: false, error: String(error?.message ?? error) })
         return
       }
+      let result
       if (action.type === 'open') {
         const document = await vscode.workspace.openTextDocument(vscode.Uri.file(action.path))
         const editor = await vscode.window.showTextDocument(document, { preview: false })
@@ -244,8 +268,10 @@ function startControlServer(port, token) {
           diffDocuments.delete(oldest)
         }
         await vscode.commands.executeCommand('vscode.diff', left, right, `${name} (DSH 修改)`, { preview: true })
+      } else if (action.type === 'state') {
+        result = readEditorState()
       }
-      json(res, 200, { ok: true })
+      json(res, 200, result === undefined ? { ok: true } : { ok: true, result })
     } catch (error) {
       json(res, 500, { ok: false, error: String(error?.message ?? error) })
     }

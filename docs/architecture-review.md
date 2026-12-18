@@ -400,3 +400,23 @@ node --test --test-isolation=none test/*.test.mjs
   （"The Code Server tab belongs to another session"）；因此改为不限调用会话（子代理也可用）。
 - 单测 100 项通过（新增 editor-actions 归一化、code_server_open 工具单测；manager 的 openAt/openDiff
   单测改为 editorAction 的 open/diff 两种 action）。
+
+## 13. 统一请求模型 + state 查询（v0.4.5，2026-12-19）
+
+- 两条通道统一成同一个请求信封：请求 `{ type, ...payload }`，响应 `{ ok: true, result? }` /
+  `{ ok: false, error }`。`protocol.REQUEST_TYPES` 记录每个 type 的 `direction` 与 `kind`：
+  `open` / `diff` = host-to-extension command；`state` = host-to-extension query；
+  `selection` = extension-to-host notify；`generateCommitMessage` = extension-to-host query。
+  `protocol.requestSpec(type)` 是查表入口。
+- 扩展 control server：`POST /action` → `POST /request`；`normalizeEditorAction` 增加 `state`；
+  响应统一为 `{ ok: true, result? }`（`state` 的 result 是编辑器状态）。
+  `state` 返回 `{ active: { path, languageId, isDirty, selection: { startLine, endLine } } | null, editors: string[] }`。
+- 扩展→Host 的 gateway bridge 也走统一信封：notify（`selection`）返回 `{ ok:true, result:{received:true} }`；
+  query（`generateCommitMessage`）返回 `{ ok:true, result:{message} }`（之前是 `{ ok:true, message }`）；
+  未知 type 返回 400。
+- `manager.editorAction` → `manager.editorRequest(type, params)`，返回 `data.result`（命令为 undefined）。
+- 新增 DSH 工具 `code_server_context`（无参数）：调用 `editorRequest('state')`，让 agent 主动查询
+  「用户现在在看什么」——active file / 选区行范围 / isDirty / 打开的文件列表。
+  `code_server_open` 仍存在；两个工具共用 `ctx.tools.register` 注册（`/status` 的 `tool` 布尔不变）。
+- 单测 107 项通过（新增 request 表 / state 归一化 / editorRequest state 查询 / code_server_context 工具
+  / bridge 信封响应断言）。
