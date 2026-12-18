@@ -8,6 +8,11 @@ const protocol = require('./shared/protocol.cjs')
 let controlServer
 let statusBar
 const COMMIT_MESSAGE_TIMEOUT_MS = 120_000
+const DIFF_SCHEME = 'dsh-code-server-diff'
+const MAX_DIFF_BODY_BYTES = 16 * 1024 * 1024
+const MAX_DIFF_DOCUMENTS = 64
+const diffDocuments = new Map()
+let diffSequence = 0
 
 function eventUrl() {
   return process.env[protocol.ENV_NAMES.eventUrl] || ''
@@ -209,6 +214,26 @@ function startControlServer(port, token) {
         json(res, 200, { ok: true, pid: process.pid })
         return
       }
+      if (req.method === 'POST' && req.url === '/diff') {
+        const body = await readJson(req, MAX_DIFF_BODY_BYTES)
+        if (typeof body.path !== 'string' || body.path === '' || typeof body.before !== 'string' || typeof body.after !== 'string') {
+          json(res, 400, { ok: false, error: 'path, before and after are required' })
+          return
+        }
+        const name = path.basename(body.path)
+        const id = ++diffSequence
+        const left = vscode.Uri.parse(`${DIFF_SCHEME}:/${id}/before/${encodeURIComponent(name)}`)
+        const right = vscode.Uri.parse(`${DIFF_SCHEME}:/${id}/after/${encodeURIComponent(name)}`)
+        diffDocuments.set(left.toString(), body.before)
+        diffDocuments.set(right.toString(), body.after)
+        while (diffDocuments.size > MAX_DIFF_DOCUMENTS) {
+          const oldest = diffDocuments.keys().next().value
+          diffDocuments.delete(oldest)
+        }
+        await vscode.commands.executeCommand('vscode.diff', left, right, `${name} (DSH 修改)`, { preview: true })
+        json(res, 200, { ok: true })
+        return
+      }
       if (req.method !== 'POST' || req.url !== '/open') {
         json(res, 404, { ok: false, error: 'not found' })
         return
@@ -244,6 +269,11 @@ function activate(context) {
     vscode.commands.registerCommand('dshCodeServer.sendSelection', () => sendSelection(false)),
     vscode.commands.registerCommand('dshCodeServer.sendCurrentLine', () => sendSelection(true)),
     vscode.commands.registerCommand('dshCodeServer.generateCommitMessage', generateCommitMessage),
+    vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
+      provideTextDocumentContent(uri) {
+        return diffDocuments.get(uri.toString()) ?? ''
+      },
+    }),
   )
 
   const port = Number(process.env[protocol.ENV_NAMES.controlPort] || 0)
@@ -271,6 +301,7 @@ function activate(context) {
 function deactivate() {
   controlServer?.close()
   controlServer = undefined
+  diffDocuments.clear()
 }
 
 module.exports = { activate, deactivate }

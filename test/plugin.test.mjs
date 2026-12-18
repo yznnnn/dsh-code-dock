@@ -25,7 +25,7 @@ test('host plugin registers its authenticated routes and reports a stopped state
     get(name) { return this[name] },
   }
   apply(ctx, { version: '4.151.0', installDir: path.join(os.tmpdir(), 'dsh-code-server-test') })
-  for (const route of ['status', 'open', 'open-at', 'stop', 'events', 'ack']) {
+  for (const route of ['status', 'open', 'open-at', 'follow', 'stop', 'events', 'ack']) {
     assert.ok(routes.has(`/api/dsh-code-server/${route}`), route)
   }
   const response = await routes.get('/api/dsh-code-server/status').fetch(new Request('http://localhost/api/dsh-code-server/status'))
@@ -33,5 +33,14 @@ test('host plugin registers its authenticated routes and reports a stopped state
   assert.equal(response.status, 200)
   assert.equal(data.phase, 'stopped')
   assert.equal(data.version, '4.151.0')
+  assert.equal(data.follow, true)
+  const followGet = await routes.get('/api/dsh-code-server/follow').fetch(new Request('http://localhost/api/dsh-code-server/follow'))
+  assert.deepEqual(await followGet.json(), { ok: true, follow: true })
+  const followPost = await routes.get('/api/dsh-code-server/follow').fetch(new Request('http://localhost/api/dsh-code-server/follow', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: false }),
+  }))
+  assert.deepEqual(await followPost.json(), { ok: true, follow: false })
   for (const cleanup of cleanups) await cleanup?.()
 })

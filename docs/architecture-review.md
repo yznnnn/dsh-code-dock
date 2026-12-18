@@ -369,3 +369,18 @@ node --test --test-isolation=none test/*.test.mjs
   `protocol.test.mjs` 标签（状态栏 `行 1，列 40 (已选择39)`）；另从页面 console 直接调用 `/open-at`（line 10）
   打开 `client.js`。单测 85 项通过。
 - 仍未接线：`/health`、`productPathFromRoot`。
+
+## 11. 跟随 agent + diff（v0.4.3，2026-12-18）
+
+- Host：`ctx.on('tools/result')` 观察 owner 会话的 `edit` / `write` / `apply_patch` 成功结果。`lib/follow-agent.js`
+  从 `result.value` 的完整 before/after 文本算出改动行范围（公共前缀/后缀），并识别 `apply_patch` 的
+  `operations[].changes[]`（跳过删除）。
+- 每次命中：`manager.openAt(path, startLine, endLine)` 打开文件并选中改动行；若有 before 文本且
+  `before.length + after.length <= 1_000_000`，再 `manager.openDiff(path, before, after)` 发 control server
+  `/diff`。扩展用 `TextDocumentContentProvider`（`dsh-code-server-diff:` scheme）+ `vscode.diff` 打开
+  before/after diff 预览标签。follow 任务按队列串行，`openAt` 完成后才打开 diff。
+- 开关：`GET/POST /api/dsh-code-server/follow`（默认开）；Code Server 标签顶部有「跟随 agent 修改」复选框。
+  `/status` 也返回 `follow`。非 owner 会话、失败的工具结果、manager 未 running 时都不跟随。
+- 版本 0.4.3：改 extension/extension.js 需要重新安装 VSIX，`extension/package.json` 与根 `package.json` 升版，
+  marker 变为 `0.4.3:4.150.0`。
+- 单测 93 项通过（follow-agent 改动行范围与结果解析、`manager.openDiff`、follow 路由）。

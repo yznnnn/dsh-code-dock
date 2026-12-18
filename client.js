@@ -436,6 +436,25 @@ window.__ModuleLoader__.load({
       const [frameUrl, setFrameUrl] = React.useState('')
       const [notice, setNotice] = React.useState('')
       const inputActions = props.inputActions
+      const [follow, setFollow] = React.useState(true)
+
+      React.useEffect(() => {
+        let cancelled = false
+        request('/follow').then(data => {
+          if (!cancelled) setFollow(data?.follow === true)
+        }).catch(() => {})
+        return () => { cancelled = true }
+      }, [])
+
+      const toggleFollow = event => {
+        const enabled = event.target.checked
+        setFollow(enabled)
+        request('/follow', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ enabled }),
+        }).then(data => setFollow(data?.follow === true)).catch(() => setFollow(!enabled))
+      }
 
       React.useEffect(() => {
         let cancelled = false
@@ -525,6 +544,13 @@ window.__ModuleLoader__.load({
           background: 'var(--dsw-alias-bg-base)',
         },
       },
+      h('label', {
+        style: { display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto', cursor: 'pointer' },
+        title: 'agent 修改文件后自动在 Code Server 中打开并显示 diff',
+      },
+        h('input', { type: 'checkbox', checked: follow, onChange: toggleFollow }),
+        '跟随 agent 修改',
+      ),
       notice !== '' ? h('div', { style: { padding: '4px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto' } }, notice) : null,
       failed ? h('div', { style: { padding: '12px', color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-wrap', overflow: 'auto' } },
         h('div', null, error || 'code-server failed'),

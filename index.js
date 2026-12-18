@@ -10,6 +10,7 @@ import { createCodeServerManager } from './lib/code-server-manager.js'
 import { statusError } from './lib/errors.js'
 import { eventAcceptor } from './lib/event-routing.js'
 import { SelectionEvents } from './lib/events.js'
+import { changedLineRange, fileEditsFromToolResult } from './lib/follow-agent.js'
 import { expandHome, normalizeVersion } from './lib/platform.js'
 import { createRuntimeProvisioner } from './lib/runtime-provisioner.js'
 import { createSessionModel } from './lib/session-model.js'
@@ -47,6 +48,11 @@ export function apply(ctx, config = {}) {
   // Lease: the last visible Code Server tab that successfully opened the
   // shared process. It owns event delivery and the commit-message model.
   let owner
+  // Follow the agent: after a successful edit/write/apply_patch in the owner
+  // session, reveal the changed lines and its before/after diff in code-server.
+  let followAgent = true
+  const MAX_FOLLOW_DIFF_CHARS = 1_000_000
+  let followQueue = Promise.resolve()
 
   const provisioner = createRuntimeProvisioner({ version, installDir, extensionDir: EXTENSION_DIR })
   const manager = createCodeServerManager({
@@ -125,6 +131,46 @@ export function apply(ctx, config = {}) {
     return json({ ok: true })
   }
 
+  async function handleFollow(request) {
+    if (request.method === 'GET') return json({ ok: true, follow: followAgent })
+    let body
+    try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid JSON body' }, 400) }
+    if (typeof body?.enabled !== 'boolean') return json({ ok: false, error: 'enabled must be a boolean' }, 400)
+    followAgent = body.enabled
+    log(`follow agent ${followAgent ? 'enabled' : 'disabled'}`)
+    return json({ ok: true, follow: followAgent })
+  }
+
+  async function followEdit(edit, range) {
+    try {
+      await manager.openAt(edit.path, range.startLine, range.endLine)
+      if (edit.before !== null && edit.before !== edit.after && edit.before.length + edit.after.length <= MAX_FOLLOW_DIFF_CHARS) {
+        await manager.openDiff(edit.path, edit.before, edit.after)
+      }
+    } catch (error) {
+      log(`follow agent failed for ${edit.path}: ${String(error?.message ?? error)}`)
+    }
+  }
+
+  function handleToolResult(exec, result) {
+    try {
+      if (!followAgent || result?.isError === true) return
+      const sessionId = exec?.agent?.session?.id
+      if (owner?.sessionId === undefined || sessionId !== owner.sessionId) return
+      if (manager.status().phase !== 'running') return
+      const edits = fileEditsFromToolResult(result)
+      if (edits.length === 0) return
+      for (const edit of edits) {
+        const range = changedLineRange(edit.before, edit.after)
+        if (range === undefined) continue
+        // Keep reveal/diff pairs ordered when one result touches several files.
+        followQueue = followQueue.then(() => followEdit(edit, range), () => followEdit(edit, range)).catch(() => {})
+      }
+    } catch (error) {
+      log(`follow agent failed: ${String(error?.message ?? error)}`)
+    }
+  }
+
   async function handleEvents(request) {
     const url = new URL(request.url, 'http://localhost')
     const after = Number(url.searchParams.get('after') ?? 0)
@@ -155,9 +201,10 @@ export function apply(ctx, config = {}) {
     : { sessionId: owner.sessionId, workspace: owner.workspace, at: owner.at }
 
   const routes = [
-    { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary() }) },
+    { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary(), follow: followAgent }) },
     { path: `${API}/open`, methods: ['POST'], fetch: handleOpen },
     { path: `${API}/open-at`, methods: ['POST'], fetch: handleOpenAt },
+    { path: `${API}/follow`, methods: ['GET', 'POST'], fetch: handleFollow },
     { path: `${API}/stop`, methods: ['POST'], fetch: async () => json(await manager.stop()) },
     { path: `${API}/events`, methods: ['GET'], fetch: handleEvents },
     { path: `${API}/ack`, methods: ['POST'], fetch: handleAck },
@@ -168,6 +215,8 @@ export function apply(ctx, config = {}) {
     requestBody: 'buffered',
     fetch: route.fetch,
   }))
+
+  if (typeof ctx.on === 'function') ctx.on('tools/result', handleToolResult)
 
   ctx.effect(() => () => {
     for (const dispose of disposers) {

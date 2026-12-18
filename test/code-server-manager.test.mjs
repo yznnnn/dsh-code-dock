@@ -292,3 +292,23 @@ test('openAt surfaces a control server failure', async () => {
   await assert.rejects(manager.openAt('/missing.ts', 1, 1), /no such file/)
   await manager.stop()
 })
+
+test('openDiff posts the before and after text to the extension control server', async () => {
+  const calls = []
+  const { manager } = fixture({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init })
+      if (String(url).endsWith('/healthz')) return { ok: true }
+      return { ok: true, json: async () => ({ ok: true }) }
+    },
+  })
+  await manager.open('/work')
+  await manager.openDiff('C:\\work\\a.ts', 'old text', 'new text')
+  const call = calls.find(item => String(item.url).endsWith('/diff'))
+  assert.ok(call)
+  assert.equal(call.url, 'http://127.0.0.1:4002/diff')
+  assert.equal(call.init.method, 'POST')
+  assert.equal(call.init.headers['x-dsh-token'], 'control-token')
+  assert.deepEqual(JSON.parse(call.init.body), { path: 'C:\\work\\a.ts', before: 'old text', after: 'new text' })
+  await manager.stop()
+})
