@@ -2,6 +2,7 @@ const http = require('node:http')
 const path = require('node:path')
 const vscode = require('vscode')
 const { buildCommitMessageRequest, MAX_REQUIREMENTS_CHARS } = require('./git.js')
+const { selectionPayload } = require('./selection.js')
 
 let controlServer
 let statusBar
@@ -9,38 +10,6 @@ const COMMIT_MESSAGE_TIMEOUT_MS = 120_000
 
 function eventUrl() {
   return process.env.DSH_CODE_SERVER_EVENT_URL || ''
-}
-
-function selectionPayload(editor, currentLineOnly = false) {
-  const document = editor.document
-  const selection = editor.selection
-  const empty = selection.isEmpty || currentLineOnly
-  let startLine = empty ? selection.active.line : selection.start.line
-  let endLine = empty ? selection.active.line : selection.end.line
-  if (!empty && endLine > startLine && selection.end.character === 0) endLine -= 1
-  if (endLine < startLine) endLine = startLine
-  const text = empty ? document.lineAt(startLine).text : document.getText(selection)
-  if (text === '') return undefined
-  const absolutePath = document.uri.fsPath
-  let relativePath = ''
-  try {
-    relativePath = vscode.workspace.asRelativePath(document.uri, false).replace(/\\/g, '/')
-  } catch {
-    relativePath = path.basename(absolutePath).replace(/\\/g, '/')
-  }
-  if (relativePath === absolutePath || relativePath === absolutePath.replace(/\\/g, '/')) {
-    relativePath = path.basename(absolutePath)
-  }
-  return {
-    type: 'selection',
-    text,
-    absolutePath,
-    relativePath,
-    startLine: startLine + 1,
-    endLine: endLine + 1,
-    languageId: document.languageId,
-    documentVersion: document.version,
-  }
 }
 
 async function sendSelection(currentLineOnly = false) {

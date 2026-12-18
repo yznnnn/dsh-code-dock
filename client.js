@@ -52,29 +52,21 @@ window.__ModuleLoader__.load({
       return event.startLine === event.endLine ? `${event.startLine}` : `${event.startLine}-${event.endLine}`
     }
 
-    function fence(text) {
-      let longest = 2
-      for (const match of String(text).matchAll(/`+/g)) longest = Math.max(longest, match[0].length)
-      return '`'.repeat(longest + 1)
-    }
-
     function markdownFor(event) {
-      const path = event.relativePath || event.absolutePath || 'selection'
-      const label = `${path}:${lineRange(event)}`
-      const codeFence = fence(event.text)
-      const language = event.languageId || ''
-      return `\`${label}\`\n\n${codeFence}${language}\n${event.text}\n${codeFence}\n`
+      const path = event.absolutePath || event.relativePath || 'selection'
+      return `\`${path}:${lineRange(event)}\`\n`
     }
 
     function insertSelection(inputActions, event) {
       if (inputActions === undefined || event === null || typeof event !== 'object') return false
+      const reference = markdownFor(event)
       try {
         if (typeof inputActions.captureInsertion === 'function' && typeof inputActions.insertText === 'function') {
           const span = inputActions.captureInsertion()
-          if (inputActions.insertText(markdownFor(event), span) === true) return true
+          return inputActions.insertText(reference, span) === true
         }
         if (typeof inputActions.insertQuote === 'function') {
-          return inputActions.insertQuote(String(event.text)) === true
+          return inputActions.insertQuote(reference) === true
         }
       } catch { /* fall through */ }
       return false
@@ -216,6 +208,8 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'sidebarRightTabs', 'locale'],
+      markdownFor,
+      insertSelection,
       apply(ctx) {
         const slots = ctx.get('slots') ?? ctx.slots
         const tabs = ctx.get('sidebarRightTabs') ?? ctx.sidebarRightTabs

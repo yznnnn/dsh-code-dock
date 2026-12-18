@@ -118,12 +118,10 @@ function statusError(status, message) {
   return error
 }
 
-function normalizeSelection(payload) {
+export function normalizeSelection(payload) {
   if (payload === null || typeof payload !== 'object' || payload.type !== 'selection') {
     throw new Error('Unsupported bridge event')
   }
-  const text = String(payload.text ?? '')
-  if (text.trim() === '') throw new Error('Selection is empty')
   const absolutePath = String(payload.absolutePath ?? '')
   if (absolutePath === '') throw new Error('Selection has no file path')
   const startLine = Number(payload.startLine)
@@ -133,13 +131,9 @@ function normalizeSelection(payload) {
   }
   return {
     type: 'selection',
-    text,
     absolutePath,
-    relativePath: String(payload.relativePath ?? path.basename(absolutePath)),
     startLine,
     endLine,
-    languageId: String(payload.languageId ?? ''),
-    documentVersion: Number(payload.documentVersion) || 0,
   }
 }
 
