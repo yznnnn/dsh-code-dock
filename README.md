@@ -86,7 +86,7 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 - DSH Host 插件：`include:dsh-code-server` 已激活；
 - DSH Client：`sidebar.right.pane.tab` 已注册 `@local/dsh-code-server/code-server`；
 - 已通过插件下载器从中科大 USTC 镜像下载 `4.150.0` 并完成 SHA-256 校验（`dc56d4d0d4d6cff4af4e838b6f16401ac75c363328ffc87a374f84505e2fb6c4`），安装到 `~/.dsh/code-server/versions/4.150.0-windows-amd64`；
-- 选区插入：单测覆盖扩展 payload、Host 归一化和 Client 插入格式；草稿只插入 `` `绝对路径:行号范围` ``，不包含原始文本。此前的 CUA 端到端自测（旧版 Markdown 代码块格式）已验证过“右键发送 → 插入草稿”链路；本次格式调整待重启 DSH 后复测。
+- 选区插入：单测覆盖扩展 payload、Host 归一化和 Client 插入格式；草稿只插入 `` `绝对路径:行号范围` ``，不包含原始文本。已通过 plugin_manager 重载 Host 插件并用 DevTools 刷新页面；code-server 自动安装并激活 0.4.1 VSIX。CUA 复测 Ctrl+Alt+D（`client.js:22`）后草稿为 `` `c:\Users\yzn\project\dsh-code-server\client.js:22` ``（仅路径与行号，无原始文本/代码块），随后撤销清空草稿。
 - Windows 上 code-server 的 `folder` 参数使用 `/C:/...` 前导斜杠形式，避免 `C:` 被 URI 解析成 scheme 而导致 Explorer 路径重复、文件列表为空；
 - 默认 Workspace Trust 已关闭：启动前写入 code-server 用户设置 `security.workspace.trust.enabled=false`（不使用 `--disable-workspace-trust` 启动参数）；CUA 复测重启后不再出现 Trust 提示，Explorer 文件列表正常。
 - 默认关闭 code-server/VS Code 内置 AI 功能：启动前写入官方设置 `chat.disableAIFeatures=true`，隐藏 Chat、Agent 和 Copilot UI，并禁用内置 Copilot 扩展；如果用户已显式设置该键，则保留用户值。
