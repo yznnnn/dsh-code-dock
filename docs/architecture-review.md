@@ -334,10 +334,23 @@ node --test --test-isolation=none test/*.test.mjs
   标签，工作台恢复正常。**此项未能确认成功**：疑似与“正在进行的 agent turn 占用同一会话模型”
   有关（未证实；`llm` / `llm-stream` 文档未见锁），也可能与 33 个文件 / 60k diff 的慢请求有关。
   建议在会话空闲时手动点一次 commit message 按钮复验。单测已覆盖 sessionModel 的正常 / 错误 / 超时路径。
+- **commit message 复验成功（14:07，仍在 agent turn 中）**：命令面板运行 `DSH: Generate commit message`
+  → 空要求 → 数秒内状态栏出现 `DSH: commit message inserted`，SCM 输入框得到针对当前 2 文件 diff
+  的中文 commit message（`fix(code-server): 串行化启动与停止命令，避免并发竞态`）。此前 33 文件 /
+  60k diff 的挂起未复现，可能与大 diff 慢请求有关（未证实）。测试后已清空 SCM 输入框。
 - 未做：拖拽、终端实机（P1 未改这两条路径；P0 只改了 gateway 拆分与 drag 脚本生成，gateway 单测覆盖）。
 
 ### 仍留待后续
 
-- `stop/open` 竞态未改（仍是 `startPromise` 单飞 + `stopping` 布尔）。
 - client 构建拆分（P1-3）、control server / `productPathFromRoot` 去留（P1-5）。
 - owner 仍单全局；多工作区并行时再改成按 workspace 的 Map。
+
+## 9. P1 遗留修复：生命周期串行化（2026-12-18）
+
+- `lib/code-server-manager.js`：移除 `startPromise` 单飞与 `stopping` 布尔，改为 `enqueue` 串行队列；
+  `open` / `stop` 按调用顺序执行，stop 中 open 会等待 stop 完成后才启动，不再返回已失效的 URL；
+  `stopCurrent` 先摘掉 `state.child` 再 kill（exit 回调不再依赖 `stopping` 布尔）；`open` 的失败
+  状态与重试语义保持不变。
+- 新增 3 项并发单测：stop 进行中 open 会等待并启动新进程；慢启动期间 stop 后再 open 只在 stop
+  之后启动；不同 workspace 的并发 open 按调用顺序串行。
+- 单测 82 项通过（`npm test`）。

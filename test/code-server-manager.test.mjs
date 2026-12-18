@@ -189,3 +189,73 @@ test('generation increments on each successful start', async () => {
   assert.equal(manager.status().generation, 2)
   await manager.stop()
 })
+
+test('open called while a stop is in flight waits for it and starts a new process', async () => {
+  let releaseKill
+  const killGate = new Promise(resolve => { releaseKill = resolve })
+  const { manager, spawns } = fixture({
+    kill: async child => {
+      if (child === undefined || child.exitCode !== null) return
+      await killGate
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+    },
+  })
+  await manager.open('/work')
+  const stopping = manager.stop()
+  const reopening = manager.open('/work')
+  let reopened = false
+  reopening.then(() => { reopened = true }, () => { reopened = true })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(reopened, false)
+  assert.equal(spawns.length, 1)
+  releaseKill()
+  const stopped = await stopping
+  const reopenedSnapshot = await reopening
+  assert.equal(stopped.phase, 'stopped')
+  assert.equal(reopenedSnapshot.phase, 'running')
+  assert.equal(reopenedSnapshot.generation, 2)
+  assert.equal(spawns.length, 2)
+  await manager.stop()
+})
+
+test('an open queued behind a stop that waits for a slow start starts only after the stop', async () => {
+  let release
+  const provisionGate = new Promise(resolve => { release = resolve })
+  const { manager, spawns } = fixture({
+    provisioner: {
+      async provision(options) {
+        await provisionGate
+        options.onProgress?.('preparing code-server')
+        return { root: '/fake/code-server', node: '/fake/node', userDataDir: '/fake/user-data', extensionsDir: '/fake/extensions' }
+      },
+    },
+  })
+  const opening = manager.open('/work')
+  const stopping = manager.stop()
+  const reopening = manager.open('/work')
+  release()
+  const first = await opening
+  const stopped = await stopping
+  const second = await reopening
+  assert.equal(first.phase, 'running')
+  assert.equal(stopped.phase, 'stopped')
+  assert.equal(second.phase, 'running')
+  assert.equal(second.generation, 2)
+  assert.equal(spawns.length, 2)
+  await manager.stop()
+})
+
+test('concurrent open calls for different workspaces serialize in call order', async () => {
+  const { manager, spawns } = fixture()
+  const first = manager.open('/work-a')
+  const second = manager.open('/work-b')
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a.phase, 'running')
+  assert.equal(a.workspace, '/work-a')
+  assert.equal(b.phase, 'running')
+  assert.equal(b.workspace, '/work-b')
+  assert.equal(spawns.length, 2)
+  assert.equal(manager.status().workspace, '/work-b')
+  await manager.stop()
+})
