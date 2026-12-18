@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
     const TAB_ID = `${PACKAGE}/code-server`
     const KIND = 'code-server'
     const SELECTION_SOURCE = 'code-server-selection'
+    const CODE_DRAG_TYPES = ['codefiles', 'codeeditors', 'resourceurls', 'application/vnd.code.uri-list']
     const API = '/api/dsh-code-server'
     const LOCALE_NAMESPACE = 'dshCodeDock'
     const GUIDE_COPY = {
@@ -141,6 +142,139 @@ window.__ModuleLoader__.load({
         sidebar.openResource(fileAddressFor(session.sessionId, path))
         return true
       } catch { return false }
+    }
+
+    function pathKey(path) {
+      const normalized = String(path).replace(/\\/g, '/').replace(/\/+$/, '')
+      return /^[A-Za-z]:/.test(normalized) ? normalized.toLowerCase() : normalized
+    }
+
+    function fileUriToPath(uri) {
+      if (typeof uri !== 'string' || !uri.startsWith('file:')) return undefined
+      let rest = uri.slice(5).split(/[?#]/)[0]
+      if (rest.startsWith('//')) {
+        rest = rest.slice(2)
+        const slash = rest.indexOf('/')
+        const host = slash < 0 ? rest : rest.slice(0, slash)
+        rest = slash < 0 ? '' : rest.slice(slash)
+        if (host !== '' && host.toLowerCase() !== 'localhost') {
+          try { return decodeURIComponent(`//${host}${rest}`) } catch { return undefined }
+        }
+      }
+      try {
+        const decoded = decodeURIComponent(rest)
+        return /^\/[A-Za-z]:/.test(decoded) ? decoded.slice(1) : decoded
+      } catch { return undefined }
+    }
+
+    function parseJsonList(text) {
+      if (text === '') return []
+      try {
+        const value = JSON.parse(text)
+        return Array.isArray(value) ? value : []
+      } catch { return [] }
+    }
+
+    function parseUriList(text) {
+      return String(text).split(/\r?\n/).map(line => line.trim()).filter(line => line !== '' && !line.startsWith('#'))
+    }
+
+    function fileMentionFor(path, kind) {
+      let value = String(path)
+      if (kind === 'directory') value = `${value.replace(/[\\/]+$/, '')}/`
+      if (/[\u0000-\u001f\u007f-\u009f"]/u.test(value)) return undefined
+      return /\s/u.test(value) ? `@"${value}"` : `@${value}`
+    }
+
+    function dragReferencesFor(transfer) {
+      if (transfer === null || transfer === undefined) return []
+      let types
+      try { types = Array.from(transfer.types ?? [], type => String(type).toLowerCase()) } catch { return [] }
+      if (!types.some(type => CODE_DRAG_TYPES.includes(type))) return []
+      const read = name => {
+        try { return String(transfer.getData(name) ?? '') } catch { return '' }
+      }
+      const codeFiles = parseJsonList(read('codefiles')).filter(value => typeof value === 'string' && value !== '')
+      const fileHints = []
+      const addHint = path => { if (typeof path === 'string' && path !== '') fileHints.push(path) }
+      for (const uri of parseJsonList(read('resourceurls'))) addHint(fileUriToPath(uri))
+      for (const editor of parseJsonList(read('codeeditors'))) {
+        if (editor !== null && typeof editor === 'object') addHint(fileUriToPath(editor.resource))
+      }
+      const fileKeys = new Set(fileHints.map(pathKey))
+      const references = []
+      const seen = new Set()
+      const add = (path, directory) => {
+        const key = pathKey(path)
+        if (seen.has(key)) return
+        seen.add(key)
+        const mention = fileMentionFor(path, directory ? 'directory' : 'file')
+        if (mention === undefined) return
+        references.push({
+          source: 'reference',
+          ref: mention,
+          label: directory ? `${pathTail(path)}/` : pathTail(path),
+          appearance: directory ? 'folder' : 'file',
+          clipboardText: mention,
+        })
+      }
+      if (codeFiles.length > 0) {
+        for (const path of codeFiles) add(path, !fileKeys.has(pathKey(path)))
+        for (const path of fileHints) add(path, false)
+      } else {
+        for (const path of fileHints) add(path, false)
+        if (references.length === 0) {
+          for (const uri of parseUriList(read('application/vnd.code.uri-list'))) add(fileUriToPath(uri), false)
+        }
+      }
+      return references
+    }
+
+    function installComposerDrops(doc, composerCards, handleDrop) {
+      const accepted = event => {
+        const transfer = event.dataTransfer
+        if (transfer === null || transfer === undefined) return undefined
+        let types
+        try { types = Array.from(transfer.types ?? [], type => String(type).toLowerCase()) } catch { return undefined }
+        if (!types.some(type => CODE_DRAG_TYPES.includes(type))) return undefined
+        const target = event.target
+        const card = target !== null && target !== undefined && typeof target.closest === 'function'
+          ? target.closest('[data-composer-card]')
+          : null
+        if (card === null || card === undefined) return undefined
+        const sessionId = composerCards.get(card)
+        return sessionId === undefined ? undefined : { transfer, sessionId }
+      }
+      const onDragOver = event => {
+        const hit = accepted(event)
+        if (hit === undefined) return
+        event.preventDefault()
+        if (event.dataTransfer !== null && event.dataTransfer !== undefined) event.dataTransfer.dropEffect = 'copy'
+      }
+      const onDrop = event => {
+        const hit = accepted(event)
+        if (hit === undefined) return
+        event.preventDefault()
+        event.stopPropagation()
+        handleDrop(hit.sessionId, hit.transfer)
+      }
+      doc.addEventListener('dragenter', onDragOver, true)
+      doc.addEventListener('dragover', onDragOver, true)
+      doc.addEventListener('drop', onDrop, true)
+      return () => {
+        doc.removeEventListener('dragenter', onDragOver, true)
+        doc.removeEventListener('dragover', onDragOver, true)
+        doc.removeEventListener('drop', onDrop, true)
+      }
+    }
+
+    function ComposerDropProbe(props) {
+      const probe = React.useRef(null)
+      React.useEffect(() => {
+        const card = probe.current?.closest?.('[data-composer-card]')
+        return card === null || card === undefined ? undefined : props.registerComposer(card, props.sessionId)
+      }, [props.registerComposer, props.sessionId])
+      return h('span', { ref: probe, hidden: true })
     }
 
     function CodeServerBody(props) {
@@ -281,6 +415,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'sidebarRightTabs', 'locale'],
       markdownFor,
       selectionReference,
+      dragReferencesFor,
       insertSelection,
       apply(ctx) {
         const slots = ctx.get('slots') ?? ctx.slots
@@ -307,6 +442,45 @@ window.__ModuleLoader__.load({
           name: 'sidebar.right.pane.tab',
           key: TAB_ID,
         }, CodeServerBody)), 'code-server tab body')
+
+        const composerCards = new Map()
+        let uninstallComposerDrops
+        const handleComposerDrop = (sessionId, transfer) => {
+          const references = dragReferencesFor(transfer)
+          if (references.length === 0) return
+          const input = sessionInputFor(sessionId)
+          if (input === undefined || typeof input.addReferences !== 'function') return
+          try {
+            if (typeof input.canInsertReferences === 'function' && input.canInsertReferences() !== true) return
+            input.focus?.()
+            input.addReferences(references)
+          } catch { /* ignore */ }
+        }
+        const registerComposer = (card, sessionId) => {
+          composerCards.set(card, sessionId)
+          if (uninstallComposerDrops === undefined && typeof document !== 'undefined') {
+            uninstallComposerDrops = installComposerDrops(document, composerCards, handleComposerDrop)
+          }
+          return () => {
+            composerCards.delete(card)
+            if (composerCards.size === 0 && uninstallComposerDrops !== undefined) {
+              uninstallComposerDrops()
+              uninstallComposerDrops = undefined
+            }
+          }
+        }
+        ctx.effect(() => () => {
+          if (uninstallComposerDrops !== undefined) {
+            uninstallComposerDrops()
+            uninstallComposerDrops = undefined
+          }
+          composerCards.clear()
+        }, 'code-server composer drop cleanup')
+        ctx.effect(() => slots.inject('conversation.input.overlay', () => slots.register({
+          name: 'conversation.input.overlay',
+          id: 'code-server.drop',
+          inject: () => ({ registerComposer }),
+        }, ComposerDropProbe)), 'code-server composer drop probe')
 
         const registerSelectionSource = scope => {
           const inputTriggers = scope.get('inputTriggers')

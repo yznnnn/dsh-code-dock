@@ -20,6 +20,14 @@ function loadClient() {
   })
 }
 
+function fakeTransfer(values) {
+  const map = new Map(Object.entries(values).map(([key, value]) => [key.toLowerCase(), value]))
+  return {
+    types: Object.keys(values),
+    getData(type) { return map.get(String(type).toLowerCase()) ?? '' },
+  }
+}
+
 test('formats the fallback text with only the absolute path and line range', () => {
   const { markdownFor } = loadClient()
   const text = markdownFor({
@@ -238,4 +246,82 @@ test('registers a selection reference source with a codec and file preview', asy
     source.openReference({ sessionId: 'session-1' }, { ref: 'x', appearance: 'session' }),
     false,
   )
+})
+
+test('builds a file reference from an explorer file drag', () => {
+  const { dragReferencesFor } = loadClient()
+  const refs = dragReferencesFor(fakeTransfer({
+    CodeFiles: JSON.stringify(['C:\\work\\src\\index.js']),
+    ResourceURLs: JSON.stringify(['file:///c%3A/work/src/index.js']),
+    CodeEditors: JSON.stringify([{ resource: 'file:///c%3A/work/src/index.js' }]),
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)), [{
+    source: 'reference',
+    ref: '@C:\\work\\src\\index.js',
+    label: 'index.js',
+    appearance: 'file',
+    clipboardText: '@C:\\work\\src\\index.js',
+  }])
+})
+
+test('builds a folder reference from an explorer directory drag', () => {
+  const { dragReferencesFor } = loadClient()
+  const refs = dragReferencesFor(fakeTransfer({
+    CodeFiles: JSON.stringify(['C:\\work\\src\\components']),
+    ResourceURLs: '[]',
+    'application/vnd.code.uri-list': 'file:///c%3A/work/src/components',
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)), [{
+    source: 'reference',
+    ref: '@C:\\work\\src\\components/',
+    label: 'components/',
+    appearance: 'folder',
+    clipboardText: '@C:\\work\\src\\components/',
+  }])
+})
+
+test('builds a file reference from an editor tab drag', () => {
+  const { dragReferencesFor } = loadClient()
+  const refs = dragReferencesFor(fakeTransfer({
+    CodeEditors: JSON.stringify([{ resource: 'file:///c%3A/work/src/index.js' }]),
+    ResourceURLs: JSON.stringify(['file:///c%3A/work/src/index.js']),
+    'application/vnd.code.uri-list': 'file:///c%3A/work/src/index.js',
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)), [{
+    source: 'reference',
+    ref: '@c:/work/src/index.js',
+    label: 'index.js',
+    appearance: 'file',
+    clipboardText: '@c:/work/src/index.js',
+  }])
+})
+
+test('quotes mentions for paths with spaces and keeps file and directory labels', () => {
+  const { dragReferencesFor } = loadClient()
+  const refs = dragReferencesFor(fakeTransfer({
+    CodeFiles: JSON.stringify(['C:\\work\\my dir\\a b.js', 'C:\\work\\my dir']),
+    ResourceURLs: JSON.stringify(['file:///c%3A/work/my%20dir/a%20b.js']),
+  }))
+  assert.deepEqual(JSON.parse(JSON.stringify(refs)), [
+    {
+      source: 'reference',
+      ref: '@"C:\\work\\my dir\\a b.js"',
+      label: 'a b.js',
+      appearance: 'file',
+      clipboardText: '@"C:\\work\\my dir\\a b.js"',
+    },
+    {
+      source: 'reference',
+      ref: '@"C:\\work\\my dir/"',
+      label: 'my dir/',
+      appearance: 'folder',
+      clipboardText: '@"C:\\work\\my dir/"',
+    },
+  ])
+})
+
+test('ignores drags that do not come from code-server', () => {
+  const { dragReferencesFor } = loadClient()
+  assert.deepEqual(Array.from(dragReferencesFor(fakeTransfer({ 'text/plain': 'hello' }))), [])
+  assert.deepEqual(Array.from(dragReferencesFor(null)), [])
 })
