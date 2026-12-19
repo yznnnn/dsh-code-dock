@@ -17,6 +17,7 @@ function fakeChild() {
 function fixture(overrides = {}) {
   const spawns = []
   const gateways = []
+  const watchdogs = []
   const provisionCalls = []
   const ports = [4001, 4002, 4003, 4004, 4005, 4006]
   const provisioner = {
@@ -53,9 +54,17 @@ function fixture(overrides = {}) {
     createToken: () => 'control-token',
     healthTimeoutMs: 500,
     healthPollMs: 5,
+    supervise: true,
+    watchdogFactory: options => {
+      const watchdog = new EventEmitter()
+      watchdog.exitCode = null
+      watchdog.kill = () => { watchdog.exitCode = 0; watchdog.emit('exit', 0, null) }
+      watchdogs.push({ ...options, watchdog })
+      return watchdog
+    },
     ...overrides,
   })
-  return { manager, spawns, gateways, provisionCalls, provisioner }
+  return { manager, spawns, gateways, watchdogs, provisionCalls, provisioner }
 }
 
 test('open starts one shared process and reuses it for the same workspace', async () => {
@@ -91,7 +100,7 @@ test('opening another workspace stops the previous process and starts a new gene
   const { manager, spawns, gateways } = fixture()
   await manager.open('/work-a')
   const firstGateway = gateways[0]
-  const second = await manager.open('/work-b')
+  const second = await manager.open('/work-b', { switchWorkspace: true })
   assert.equal(spawns.length, 2)
   assert.equal(spawns[0].child.exitCode, 0)
   assert.equal(firstGateway.closed, true)
@@ -102,6 +111,20 @@ test('opening another workspace stops the previous process and starts a new gene
   await manager.stop()
   assert.equal(manager.status().phase, 'stopped')
   assert.equal(manager.status().generation, 2)
+})
+
+test('opening another workspace without explicit confirmation keeps the current process', async () => {
+  const { manager, spawns, gateways } = fixture()
+  await manager.open('/work-a')
+  await assert.rejects(
+    manager.open('/work-b'),
+    error => error.status === 409 && error.code === 'WORKSPACE_SWITCH_REQUIRED',
+  )
+  assert.equal(manager.status().phase, 'running')
+  assert.equal(manager.status().workspace, '/work-a')
+  assert.equal(spawns.length, 1)
+  assert.equal(gateways[0].closed, undefined)
+  await manager.stop()
 })
 
 test('a failed start leaves an error snapshot and a later open can retry', async () => {
@@ -140,8 +163,29 @@ test('health check failure kills the child, closes the gateway and records the e
   assert.equal(manager.status().phase, 'stopped')
 })
 
+test('a spawn error is handled and reported as a normal start failure', async () => {
+  const { manager, gateways } = fixture({
+    spawnImpl: () => {
+      const child = fakeChild()
+      setImmediate(() => child.emit('error', new Error('spawn ENOENT')))
+      return child
+    },
+    fetchImpl: async () => {
+      await new Promise(resolve => setImmediate(resolve))
+      throw new Error('not listening')
+    },
+    healthPollMs: 1,
+  })
+  await assert.rejects(manager.open('/work'), /spawn ENOENT/)
+  assert.equal(manager.status().phase, 'error')
+  assert.match(manager.status().error, /spawn ENOENT/)
+  assert.equal(gateways[0].closed, true)
+  await manager.stop()
+})
+
 test('an unexpected child exit moves the manager to error and closes the gateway', async () => {
-  const { manager, spawns, gateways } = fixture()
+  let stopped = 0
+  const { manager, spawns, gateways, watchdogs } = fixture({ onStopped: () => { stopped += 1 } })
   await manager.open('/work')
   const child = spawns[0].child
   child.exitCode = 1
@@ -150,17 +194,24 @@ test('an unexpected child exit moves the manager to error and closes the gateway
   assert.equal(manager.status().error, 'code-server exited (code=1, signal=null)')
   assert.equal(manager.status().url, undefined)
   assert.equal(gateways[0].closed, true)
+  assert.equal(watchdogs[0].watchdog.exitCode, 0)
+  assert.equal(stopped, 1)
   await manager.stop()
   assert.equal(manager.status().phase, 'stopped')
 })
 
-test('stop waits for an in-flight start, ends stopped and notifies onStopped', async () => {
+test('stop cancels an in-flight start, ends stopped and notifies onStopped', async () => {
   let release
+  let started
+  let observedSignal
   const gate = new Promise(resolve => { release = resolve })
+  const entered = new Promise(resolve => { started = resolve })
   let stopped = 0
   const { manager, spawns } = fixture({
     provisioner: {
       async provision(options) {
+        observedSignal = options.signal
+        started()
         await gate
         options.onProgress?.('preparing code-server')
         return { root: '/fake/code-server', node: '/fake/node', userDataDir: '/fake/user-data', extensionsDir: '/fake/extensions' }
@@ -169,14 +220,16 @@ test('stop waits for an in-flight start, ends stopped and notifies onStopped', a
     onStopped: () => { stopped += 1 },
   })
   const opening = manager.open('/work')
+  await entered
   const stopping = manager.stop()
   release()
-  await opening
+  await assert.rejects(opening, error => error.code === 'CODE_SERVER_START_CANCELLED')
+  assert.equal(observedSignal.aborted, true)
   const result = await stopping
   assert.equal(result.phase, 'stopped')
   assert.equal(manager.status().phase, 'stopped')
   assert.equal(manager.status().url, undefined)
-  assert.equal(spawns[0].child.exitCode, 0)
+  assert.equal(spawns.length, 0)
   assert.equal(stopped, 1)
 })
 
@@ -219,12 +272,15 @@ test('open called while a stop is in flight waits for it and starts a new proces
   await manager.stop()
 })
 
-test('an open queued behind a stop that waits for a slow start starts only after the stop', async () => {
+test('a stop cancels an active slow start while a later open starts only after the stop', async () => {
   let release
+  let started
   const provisionGate = new Promise(resolve => { release = resolve })
+  const entered = new Promise(resolve => { started = resolve })
   const { manager, spawns } = fixture({
     provisioner: {
       async provision(options) {
+        started()
         await provisionGate
         options.onProgress?.('preparing code-server')
         return { root: '/fake/code-server', node: '/fake/node', userDataDir: '/fake/user-data', extensionsDir: '/fake/extensions' }
@@ -232,24 +288,24 @@ test('an open queued behind a stop that waits for a slow start starts only after
     },
   })
   const opening = manager.open('/work')
+  await entered
   const stopping = manager.stop()
   const reopening = manager.open('/work')
   release()
-  const first = await opening
+  await assert.rejects(opening, error => error.code === 'CODE_SERVER_START_CANCELLED')
   const stopped = await stopping
   const second = await reopening
-  assert.equal(first.phase, 'running')
   assert.equal(stopped.phase, 'stopped')
   assert.equal(second.phase, 'running')
-  assert.equal(second.generation, 2)
-  assert.equal(spawns.length, 2)
+  assert.equal(second.generation, 1)
+  assert.equal(spawns.length, 1)
   await manager.stop()
 })
 
 test('concurrent open calls for different workspaces serialize in call order', async () => {
   const { manager, spawns } = fixture()
   const first = manager.open('/work-a')
-  const second = manager.open('/work-b')
+  const second = manager.open('/work-b', { switchWorkspace: true })
   const [a, b] = await Promise.all([first, second])
   assert.equal(a.phase, 'running')
   assert.equal(a.workspace, '/work-a')
@@ -336,5 +392,56 @@ test('editorRequest returns the result of a state query', async () => {
   assert.deepEqual(result, state)
   const call = calls.find(item => String(item.url).endsWith('/request'))
   assert.deepEqual(JSON.parse(call.init.body), { type: 'state' })
+  await manager.stop()
+})
+
+test('starts a watchdog for code-server and stops it on normal shutdown', async () => {
+  const { manager, spawns, watchdogs } = fixture()
+  await manager.open('/work')
+  assert.equal(watchdogs.length, 1)
+  assert.equal(watchdogs[0].parentPid, process.pid)
+  assert.equal(watchdogs[0].childPid, spawns[0].child.pid)
+  assert.equal(watchdogs[0].watchdog.exitCode, null)
+  await manager.stop()
+  assert.equal(watchdogs[0].watchdog.exitCode, 0)
+})
+
+test('editorRequest times out when the extension does not answer', async () => {
+  const { manager } = fixture({
+    requestTimeoutMs: 10,
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/healthz')) return { ok: true }
+      return new Promise((resolve, reject) => {
+        const signal = init?.signal
+        if (signal?.aborted) reject(signal.reason)
+        else signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    },
+  })
+  await manager.open('/work')
+  await assert.rejects(
+    manager.editorRequest('state', {}, { timeoutMs: 15 }),
+    error => error.status === 504 && /timed out/.test(error.message),
+  )
+  await manager.stop()
+})
+
+test('editorRequest propagates caller cancellation', async () => {
+  const { manager } = fixture({
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/healthz')) return { ok: true }
+      return new Promise((resolve, reject) => {
+        const signal = init?.signal
+        if (signal?.aborted) reject(signal.reason)
+        else signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    },
+  })
+  await manager.open('/work')
+  const controller = new AbortController()
+  const reason = new Error('caller cancelled')
+  const pending = manager.editorRequest('state', {}, { signal: controller.signal, timeoutMs: 1000 })
+  controller.abort(reason)
+  await assert.rejects(pending, error => error === reason)
   await manager.stop()
 })

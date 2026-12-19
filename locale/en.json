@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Code Server",
-    "description": "Run code-server in a session sidebar tab, manage its lifecycle, and insert editor selections into the DSH composer."
+    "description": "Run code-server in a session sidebar tab with read-only editor context, opt-in semantic edits and terminal tools, and selection insertion into the DSH composer."
   }
 }

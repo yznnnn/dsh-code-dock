@@ -2,7 +2,7 @@
   "name": "dsh-code-bridge",
   "displayName": "DSH Code Server Bridge",
   "description": "Send editor context to DSH and generate commit messages with the current DSH session model.",
-  "version": "0.4.8",
+  "version": "0.5.2",
   "publisher": "local",
   "private": true,
   "license": "MIT",
@@ -38,6 +38,10 @@
         "command": "dshCodeServer.generateCommitMessage",
         "title": "DSH: Generate commit message",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "dshCodeServer.toggleFollowAgent",
+        "title": "DSH: Toggle follow DSH modifications"
       }
     ],
     "keybindings": [

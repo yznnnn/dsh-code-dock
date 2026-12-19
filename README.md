@@ -1,6 +1,6 @@
 # DSH Code Server
 
-在 DeepSeek Harness 的会话右侧栏中运行 code-server，并附带一个 VS Code 扩展，把编辑器选区或当前行的绝对路径和行号范围发送到 DSH 草稿。
+在 DeepSeek Harness 的会话右侧栏中运行 code-server，并附带一个 VS Code 扩展，把编辑器选区或当前行的绝对路径和行号范围发送到 DSH 草稿。0.5.0 起 Agent 工具按会话与工作区授权，默认只注册只读工具；Code Server 的格式化 / 重命名 / 整理导入工具与可见终端需显式开启，并经过 DSH 的工具审批。
 
 这是独立实现，不依赖其他 DSH code-server 插件。
 
@@ -66,13 +66,15 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 | `code_server_rename({ path?, line?, column?, newName })` | 语义重命名（`rename`） |
 | `code_server_organize_imports({ path? })` | 整理 import（`organizeImports`） |
 
+> 0.5.0 默认只注册前 5 个只读工具。`code_server_format` / `code_server_rename` / `code_server_organize_imports` 需要 `allowFileEdits: true`，`code_server_terminal` 需要 `allowTerminal: true`。当前权限管理仍在讨论，会话界面中的 `Code Server 专属工具` 控件暂时隐藏；这两个 Config 字段默认 `false`，四个专属工具不注册给 agent。这些开关不改变 DSH 自带的 `edit` / `write` / `apply_patch` 和 shell 工具。即使以后开启，`run`、格式化和语义编辑也会在 `tools/pre-execute` 返回 `ask`，由 DSH 的审批策略决定；审批策略为 `never` 时会自动拒绝。只读工具仅对打开 Code Server 的 DSH 会话及其子代理可用，路径被限制在该会话的工作区内。
+
 ### 其他
 
 - 右侧栏 **Code Server** 标签和 guide 入口；首次打开按当前平台下载 code-server 官方独立归档（优先中科大 USTC 镜像，SHA-256 校验后解压）、启动 / 健康检查 / 停止和错误状态；一个 DSH 进程共用一个 code-server 进程；
 - 随包附带 `dsh-code-bridge` VSIX，安装到 code-server 的独立 extensions 目录；预装简体中文语言包 `MS-CEINTL.vscode-language-pack-zh-hans@1.148.0`（默认 `zh-cn` 界面）和 `mhutchie.git-graph@1.30.0`；
 - 拖拽引用：从 code-server 资源管理器拖文件/目录、或拖编辑器标签到 DSH 草稿，插入文件/目录引用 chip（通过网关注入 code-server 页面的桥接脚本 postMessage 转发 dragstart/dragend 与指针坐标，不走请求通道）；
-- 跟随 agent：Host 监听 `tools/result`，把 `edit` / `write` / `apply_patch` 的成功结果转成 `open` + `diff` 请求；Code Server 标签顶部「跟随 agent 修改」复选框（`GET/POST /api/dsh-code-server/follow`，默认开）；
-- 浏览器客户端 ↔ Host 的 HTTP 路由：`/api/dsh-code-server/status`、`/open`、`/open-at`、`/follow`、`/stop`、`/events`、`/ack`（不是扩展请求）。
+- 跟随 DSH 修改：Host 监听 `tools/result`，把 `edit` / `write` / `apply_patch` 的成功结果转成 `open` + `diff` 请求；Code Server 底部状态栏提供 `$(eye) 跟随 DSH 修改` 按钮，点击通过 bridge 的 `followState` / `setFollow` 请求与 Host 同步，初始状态由 `followByDefault` 决定；
+- 浏览器客户端 ↔ Host 的 HTTP 路由：`/api/dsh-code-server/status`、`/open`、`/open-at`、`/follow`、`/stop`、`/events`、`/ack`（不是扩展请求；`/follow` 保留兼容，状态栏走 bridge）。
 
 ## 使用
 
@@ -96,7 +98,7 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 
 ## 配置
 
-当前版本通过 bundle 行配置：
+`Config` 是原生 Schemastery schema，可由 DSH 配置检查器识别。通过 bundle 行配置：
 
 ```yaml
 - id: dsh-code-server
@@ -104,9 +106,28 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
   config:
     version: 4.150.0
     installDir: '~/.dsh/code-server'
+    allowFileEdits: false
+    allowTerminal: false
+    followByDefault: true
+    requestTimeoutMs: 30000
+    healthTimeoutMs: 30000
+    maxFollowDiffChars: 1000000
 ```
 
-`version` 是 code-server 的版本，默认 `4.150.0`。`installDir` 留空时使用 `~/.dsh/code-server`。
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `version` | `4.150.0` | code-server 版本 |
+| `installDir` | 空（使用 `~/.dsh/code-server`） | 运行时和数据目录 |
+| `allowFileEdits` | `false` | 注册格式化、重命名、整理 import 工具；调用前仍需 DSH 审批 |
+| `allowTerminal` | `false` | 注册可见集成终端工具；`run` 前仍需 DSH 审批 |
+| `followByDefault` | `true` | 跟随 DSH 修改的初始开关 |
+| `requestTimeoutMs` | `30000` | 单次编辑器请求超时（毫秒） |
+| `healthTimeoutMs` | `30000` | code-server 启动健康检查超时（毫秒） |
+| `maxFollowDiffChars` | `1000000` | 跟随 diff 的 before+after 文本上限 |
+
+`allowFileEdits` / `allowTerminal` 默认关闭是安全边界，不是功能缺失：开启只代表允许向模型暴露 Code Server 的专属编辑器动作和可见终端，**不改变 DSH 自带的文件修改和 shell 工具**；真正执行仍要通过 DSH 的审批。审批通过不等于进入 DSH 沙箱——code-server 的集成终端仍以 Host 用户权限运行，这是需要用户明确接受的风险。
+
+当前版本按用户要求暂时隐藏会话界面的 `Code Server 专属工具` 控件；Config 字段 `allowFileEdits` / `allowTerminal` 默认 `false`，四个专属工具不注册给 agent。Host 的 `/capabilities` 接口保留用于后续权限设计验证，但不在会话 UI 暴露。
 
 下载源按顺序尝试：中科大 USTC GitHub Release 镜像、ghproxy.imciel.com、gh-proxy.org、GitHub 官方。无论从哪个源下载，都会用 GitHub 官方 release 元数据里的 SHA-256 校验。USTC 目前同步到 `4.150.0`；`4.151.0` 尚未同步。
 
@@ -114,7 +135,8 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 
 - 第一版使用插件自己的回环网关，适用于本机 DSH Web 和 Desktop；远程浏览器访问 DSH 时需要后续增加同源挂载模式。
 - 多个会话同时打开 Code Server 标签会各自加载一个 workbench 页面；服务端只有一个 code-server 进程。
-- 不同工作区的会话先后打开时，共用进程会切换到后一个工作区并重启；不要依赖同时保留多个不同工作区的 IDE 状态。
+- 不同工作区的会话先后打开时，不会自动切换共享进程；客户端会显示“切换工作区”按钮。用户确认后共享进程重启，原编辑器的未保存缓冲区和终端会丢失。
+- Agent 工具只对打开 Code Server 的 DSH 会话及其子代理可用；其他会话会被拒绝。工具路径必须位于当前 workspace 内，LSP 结果也按 workspace 过滤。
 - code-server 的终端和扩展以 DSH Host 用户权限运行，不属于 DSH 工具沙箱。
 - 默认关闭 Workspace Trust（写入 code-server 用户设置 `security.workspace.trust.enabled=false`），因此 code-server 会信任打开的工作区并启用全部扩展、任务和调试；只应在可信项目中使用。
 - 本版本只自动安装 code-server 官方归档，不支持任意自定义 code-server 路径。
@@ -132,13 +154,21 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 
 ## 当前验证状态
 
+- **0.5.1 自测**：`node --test --test-isolation=none test/*.test.mjs` 共 139 项，138 通过、1 项因 Windows 符号链接权限跳过、0 失败。新增测试覆盖会话/子代理授权、workspace 与符号链接越界、路径过滤、能力开关、DSH 审批决策、事件 sessionId/generation 隔离、工作区切换保护、请求超时/取消、启动取消、watchdog、follow 状态栏和 VSIX 工作区边界。
+- **0.5.0 运行态 / CUA 实机**：通过插件管理器重载 `include:dsh-code-server` 后 fiber 为 active，`Config.listConfigs` 返回 `status: schema`；`local.dsh-code-bridge-0.5.0` 已安装，marker 为 `0.5.0:4.150.0`，code-server 与独立 watchdog 子进程均运行。CUA 打开 Code Server 工作台和 `client.js`，按 `Ctrl+Alt+D` 后草稿出现 `client.js 23` 引用 chip（随后清空）；切到另一个 workspace 的会话打开 Code Server 时显示切换提示和 `Switch workspace` 按钮，确认后 code-server 重启回 `C:\Users\yzn\project\dsh-code-server`。CUA 发现并修复了切换提示页同时显示 `Starting code-server…` 的 UI 问题。会话日志的 tool-registry 事件仅列出 5 个只读工具。
+- **审批实机**：临时将 profile 配置设为 `allowTerminal: true`、`allowFileEdits: true`，并把当前会话切到 `preset: read-only`、`sandbox: read-only`、`approval: ask`；`code_server_terminal {action:"run", command:"echo DSH_APPROVAL_TEST"}` 触发审批，审计记录为 `approval/asked`（toolName、命令、原因）→ `approval/decided: allowed-once`，终端输出 `DSH_APPROVAL_TEST`，随后关闭测试终端。测试后已恢复 `preset: danger-full-access`、`approval: never`，移除临时 profile 配置并重载插件；当前模型工具列表回到 5 个只读工具。
+- **会话 UI 能力开关（历史验证）**：在控件临时开放期间，CUA 点击 `格式化 / 重命名 / 整理导入` 后模型收到 3 个 tool-addition，点击 `可见终端` 后收到 `code_server_terminal`，随后关闭两个复选框收到对应 4 个工具移除事件。现在按用户要求这些控件已隐藏，四个专属工具默认 `false`、不注册给 agent。
+- **0.5.1 跟随开关迁移（CUA，旧标签）**：重载后 `local.dsh-code-bridge-0.5.1` 已安装，marker 为 `0.5.1:4.150.0`；DSH 标签头部不再渲染 `跟随 agent 修改` 行，code-server 底部状态栏出现 `eye 跟随 agent 修改` 状态项。点击后变为 `eye-closed 跟随 agent 修改` / `已关闭`，再次点击恢复 `eye 跟随 agent 修改` / `已开启`。
+- **0.5.2 更名（CUA）**：VSIX `0.5.2`（marker `0.5.2:4.150.0`）已安装，状态栏和命令统一为 `跟随 DSH 修改`；CUA 验证 `eye 跟随 DSH 修改` → `eye-closed 跟随 DSH 修改` → `eye 跟随 DSH 修改`，当前已开启。
+- **未实机覆盖**：本次只验证了 `ask → allowed-once`，未在 GUI 中单独验证 `ask → rejected/cancelled` 或 `never → rejected`；watchdog 只确认了运行态，未强杀 DSH Host 验证回收；A→B 跨会话事件由单测覆盖，未做真实 UI 时序复现。
+- 以下 0.4.x 记录是历史验证，其中“不限调用会话”“自动切换工作区”“全部 9 个工具默认注册”等行为已被 0.5.0 的授权与配置边界取代。
 - 以下实机 / CUA 记录基于 P0 重构前的 0.4.1；0.4.2 的实机回归见下（P0/P1 之后）。0.4.2 首次启动会因扩展版本变化自动重装 VSIX。
 - 单元测试：`npm test`，118 项通过（含 24 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析、`vscode-remote://` URI 等）；P0 新增 protocol / session-model / code-server-manager / runtime-provisioner 单测；P1 新增 events / event-routing / client-event 单测（after 游标、每订阅者 ack、ack 丢失不重插、clientId/workspace 过滤）；新增 3 项 CodeServerManager 生命周期并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）；新增 open-at 请求归一化与 `manager.editorRequest` 单测；新增 follow-agent 单测（改动行范围、edit / write / apply_patch 结果解析）；新增 editor-actions 归一化与 `code_server_open` / `code_server_context` / `code_server_definition` / `code_server_references` / `code_server_symbols` 工具单测。本机沙箱可用 `node --test --test-isolation=none test/*.test.mjs` 运行；
 - 0.4.2 实机回归（P1）：重载 Host 插件后重新选中 Code Server 标签 → marker `0.4.2:4.150.0`、扩展目录 `local.dsh-code-bridge-0.4.2`、code-server 重启并加载工作台；Ctrl+Alt+D 把 `package.json 1-46` 引用 chip 插入当前草稿（经新的 event client 与 clientId 定向投递），随后清空草稿。commit message 复验：2026-12-18 14:07 在 agent turn 进行中运行 `DSH: Generate commit message`（空要求）→ 状态栏出现 `DSH: commit message inserted`，SCM 输入框得到针对当前 2 文件 diff 的 `fix(code-server): 串行化启动与停止命令，避免并发竞态`；此前 33 文件 / 60k diff 时的挂起未复现（原因未证实），随后清空 SCM 输入框；
 - 生命周期竞态（P1 遗留）：`lib/code-server-manager.js` 移除 `startPromise` 单飞与 `stopping` 布尔，改为串行队列，`open`/`stop` 按调用顺序执行；新增 3 项并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）。当时单测 82 项通过；
 - open-at-line（接入预留 control server）：文件右键菜单新增「在 Code Server 中打开」（`contextMenus` 的 `file` target）。Host 新增 `POST /api/dsh-code-server/open-at` → `manager.openAt` → 扩展 control server `/open`（`x-dsh-token`）→ code-server 打开文件并选中行；默认文件引用点击仍是 DSH 内置预览。实机验证：右键工具行「编辑 test\...」→ 在 Code Server 中打开 → code-server 切到 `protocol.test.mjs` 标签（状态栏 `行 1，列 40 (已选择39)`）；另从页面 console 直接调用 `/open-at`（line 10）打开了 `client.js`；
-- 跟随 agent + diff（0.4.3）：`ctx.on('tools/result')` 监听 owner 会话的 `edit` / `write` / `apply_patch` 成功结果，用 `result.value` 的 before/after 计算改动行范围；`manager.openAt` 打开并选中改动行，`manager.openDiff` 经 control server `/diff` 让扩展用 `TextDocumentContentProvider` + `vscode.diff` 打开 before/after diff。Code Server 标签顶部新增「跟随 agent 修改」复选框（`GET/POST /api/dsh-code-server/follow`，默认开）。版本号升到 0.4.3（VSIX 重新安装 marker `0.4.3:4.150.0`）；
-- 编辑器动作通道 + agent 工具（0.4.4）：Host→扩展 收敛为单一 `POST /action`（`{ type, ...params }`，扩展侧 `normalizeEditorAction` 归一化 + dispatch 表；`manager.editorAction(type, params)` 取代 `openAt` / `openDiff`）；新增 DSH 工具 `code_server_open({ path, line?, endLine? })`，Code Server 标签打开且 code-server running 时生效（相对路径按 workspace 解析；不限调用会话，子代理也可用），agent 可主动把用户带到某行；
+- 跟随 agent + diff（0.4.3）：`ctx.on('tools/result')` 监听 owner 会话的 `edit` / `write` / `apply_patch` 成功结果，用 `result.value` 的 before/after 计算改动行范围；`manager.openAt` 打开并选中改动行，`manager.openDiff` 经 control server `/diff` 让扩展用 `TextDocumentContentProvider` + `vscode.diff` 打开 before/after diff。Code Server 标签顶部新增「跟随 agent 修改」复选框（`GET/POST /api/dsh-code-server/follow`，默认开；0.5.1 已迁移到 code-server 底部状态栏）。版本号升到 0.4.3（VSIX 重新安装 marker `0.4.3:4.150.0`）；
+- 编辑器动作通道 + agent 工具（0.4.4）：Host→扩展 收敛为单一 `POST /action`（`{ type, ...params }`，扩展侧 `normalizeEditorAction` 归一化 + dispatch 表；`manager.editorAction(type, params)` 取代 `openAt` / `openDiff`）；新增 DSH 工具 `code_server_open({ path, line?, endLine? })`，Code Server 标签打开且 code-server running 时生效（0.5.0 已改为仅 owner 会话及其子代理，相对路径限定在 workspace），agent 可主动把用户带到某行；
 - 统一请求模型 + state 查询（0.4.5）：两条通道统一为 `{ type, ... }` 请求 → `{ ok: true, result?, error? }` 响应信封；`protocol.REQUEST_TYPES` 记录每个 type 的 direction / kind（command / query / notify）。扩展 control server 改为 `POST /request`（`open` / `diff` / 新增 `state` query）；扩展→Host 的 `selection` 现在返回 `{ ok:true, result:{received:true} }`，`generateCommitMessage` 返回 `{ ok:true, result:{message} }`。新增 `code_server_context` 工具：agent 可查 code-server 的 active editor（path / languageId / isDirty / selection 行范围）与打开的文件列表；
 - 符号导航 + context 补全（0.4.6）：新增 3 个 Host→扩展 query：`definition` / `references` / `documentSymbol`（扩展用 `vscode.executeDefinitionProvider` / `executeReferenceProvider` / `executeDocumentSymbolProvider`），对应工具 `code_server_definition` / `code_server_references` / `code_server_symbols`；`state` 补全：selection 增列（startColumn / endColumn）、`visibleRange`、`activeTab`（text / diff / other；diff 编辑器聚焦时 activeTextEditor 为 null 也能识别）；
 - 终端与语义编辑命令（0.4.7）：新增 Host→扩展 command `terminalRun` / `terminalStop` / `format` / `rename` / `organizeImports` 和 query `terminalList` / `terminalRead`；对应工具 `code_server_terminal`（run / list / read / stop）、`code_server_format`、`code_server_rename`、`code_server_organize_imports`。终端走 VS Code 集成终端 + shell integration（命名终端、实时可见、可接管、捕获输出与 exitCode）；format / rename / organizeImports 走 `vscode.executeFormatDocumentProvider` / `executeDocumentRenameProvider` / `editor.action.organizeImports` 并保存；

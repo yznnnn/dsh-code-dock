@@ -5,9 +5,14 @@ const { buildCommitMessageRequest, MAX_REQUIREMENTS_CHARS } = require('./git.js'
 const { selectionPayload } = require('./selection.js')
 const protocol = require('./shared/protocol.cjs')
 const { normalizeEditorAction } = require('./editor-actions.js')
+const { isWithin, isWithinWorkspaceFolders } = require('./workspace-boundary.js')
+const { followStatusView } = require('./follow-status.js')
 
 let controlServer
 let statusBar
+let followStatusBar
+let followAgentEnabled = false
+let followAgentKnown = false
 const COMMIT_MESSAGE_TIMEOUT_MS = 120_000
 const DIFF_SCHEME = 'dsh-code-server-diff'
 const MAX_ACTION_BODY_BYTES = 16 * 1024 * 1024
@@ -55,9 +60,59 @@ async function sendSelection(currentLineOnly = false) {
   }
 }
 
-function isWithin(root, file) {
-  const relative = path.relative(root.toLowerCase(), file.toLowerCase())
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+async function followRequest(payload) {
+  const url = eventUrl()
+  if (url === '') throw new Error('DSH bridge endpoint is not configured')
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  let data
+  try { data = await response.json() } catch { /* non-json */ }
+  if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
+  const follow = data?.result?.follow
+  if (typeof follow !== 'boolean') throw new Error('DSH returned no follow state')
+  return follow
+}
+
+function queryFollowAgent() {
+  return followRequest({ type: protocol.MESSAGE_TYPES.followState })
+}
+
+function setFollowAgent(enabled) {
+  return followRequest({ type: protocol.MESSAGE_TYPES.setFollow, enabled })
+}
+
+function renderFollowStatusBar(error) {
+  if (followStatusBar === undefined) return
+  const view = followStatusView(followAgentEnabled, error)
+  followStatusBar.text = view.text
+  followStatusBar.tooltip = view.tooltip
+}
+
+async function refreshFollowAgent() {
+  try {
+    followAgentEnabled = await queryFollowAgent()
+    followAgentKnown = true
+    renderFollowStatusBar()
+  } catch (error) {
+    renderFollowStatusBar(String(error?.message ?? error))
+  }
+}
+
+async function toggleFollowAgent() {
+  try {
+    if (!followAgentKnown) followAgentEnabled = await queryFollowAgent()
+    const enabled = await setFollowAgent(!followAgentEnabled)
+    followAgentEnabled = enabled
+    followAgentKnown = true
+    renderFollowStatusBar()
+    vscode.window.setStatusBarMessage(`DSH: 已${enabled ? '开启' : '关闭'}跟随 DSH 修改`, 2500)
+  } catch (error) {
+    renderFollowStatusBar(String(error?.message ?? error))
+    vscode.window.showErrorMessage(`DSH: failed to update follow-agent setting (${error?.message ?? error})`)
+  }
 }
 
 async function gitApi() {
@@ -385,8 +440,16 @@ function actionDocumentUri(action) {
   return editor.document.uri
 }
 
+function requireWorkspaceUri(uri) {
+  const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath)
+  if (uri?.scheme !== 'file' || !isWithinWorkspaceFolders(folders, uri.fsPath)) {
+    throw new Error('path is outside the Code Server workspace')
+  }
+  return uri
+}
+
 async function formatDocumentAction(action) {
-  const uri = actionDocumentUri(action)
+  const uri = requireWorkspaceUri(actionDocumentUri(action))
   const document = await vscode.workspace.openTextDocument(uri)
   const config = vscode.workspace.getConfiguration('editor', uri)
   const options = { tabSize: Number(config.get('tabSize') ?? 2), insertSpaces: config.get('insertSpaces') !== false }
@@ -403,19 +466,21 @@ async function renameSymbolAction(action) {
   let uri
   let position
   if (action.path !== undefined) {
-    uri = vscode.Uri.file(action.path)
+    uri = requireWorkspaceUri(vscode.Uri.file(action.path))
     position = new vscode.Position((action.line ?? 1) - 1, (action.column ?? 1) - 1)
   } else {
     const editor = vscode.window.activeTextEditor
     if (editor === undefined) throw new Error('no active editor: pass path, line and column')
-    uri = editor.document.uri
+    uri = requireWorkspaceUri(editor.document.uri)
     position = editor.selection.active
   }
   const edit = await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', uri, position, action.newName)
   if (edit === undefined || edit === null) return { changed: false, files: [] }
   const files = []
-  if (typeof edit.entries === 'function') {
-    for (const [entryUri] of edit.entries()) files.push(entryUri.fsPath)
+  if (typeof edit.entries !== 'function') throw new Error('rename provider returned an unsupported edit')
+  for (const [entryUri] of edit.entries()) {
+    requireWorkspaceUri(entryUri)
+    files.push(entryUri.fsPath)
   }
   const applied = await vscode.workspace.applyEdit(edit)
   if (applied) {
@@ -430,7 +495,7 @@ async function renameSymbolAction(action) {
 }
 
 async function organizeImportsAction(action) {
-  const uri = actionDocumentUri(action)
+  const uri = requireWorkspaceUri(actionDocumentUri(action))
   const document = await vscode.workspace.openTextDocument(uri)
   await vscode.window.showTextDocument(document, { preview: false })
   const before = document.getText()
@@ -537,6 +602,7 @@ function activate(context) {
     vscode.commands.registerCommand('dshCodeServer.sendSelection', () => sendSelection(false)),
     vscode.commands.registerCommand('dshCodeServer.sendCurrentLine', () => sendSelection(true)),
     vscode.commands.registerCommand('dshCodeServer.generateCommitMessage', generateCommitMessage),
+    vscode.commands.registerCommand('dshCodeServer.toggleFollowAgent', toggleFollowAgent),
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
       provideTextDocumentContent(uri) {
         return diffDocuments.get(uri.toString()) ?? ''
@@ -555,6 +621,9 @@ function activate(context) {
         if (entry.terminal === terminal) entry.running = false
       }
     }),
+    vscode.window.onDidChangeWindowState(state => {
+      if (state.focused) refreshFollowAgent()
+    }),
   )
 
   const port = Number(process.env[protocol.ENV_NAMES.controlPort] || 0)
@@ -567,6 +636,14 @@ function activate(context) {
   statusBar.command = 'dshCodeServer.sendSelection'
   statusBar.show()
   context.subscriptions.push(statusBar)
+
+  followStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101)
+  followStatusBar.text = '$(sync~spin) 跟随 DSH 修改'
+  followStatusBar.tooltip = '正在读取 DSH 跟随状态'
+  followStatusBar.command = 'dshCodeServer.toggleFollowAgent'
+  followStatusBar.show()
+  context.subscriptions.push(followStatusBar)
+  refreshFollowAgent()
 
   if (vscode.workspace.getConfiguration().get('chat.disableAIFeatures') === true) {
     const closeEmptySecondarySideBar = () => {
@@ -582,6 +659,7 @@ function activate(context) {
 function deactivate() {
   controlServer?.close()
   controlServer = undefined
+  followStatusBar = undefined
   diffDocuments.clear()
 }
 

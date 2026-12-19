@@ -117,7 +117,18 @@ test('the unified request table covers both directions and their kinds', () => {
   }
   assert.deepEqual(protocol.REQUEST_TYPES.selection, { direction: 'extension-to-host', kind: 'notify' })
   assert.deepEqual(protocol.REQUEST_TYPES.generateCommitMessage, { direction: 'extension-to-host', kind: 'query' })
+  assert.deepEqual(protocol.REQUEST_TYPES.followState, { direction: 'extension-to-host', kind: 'query' })
+  assert.deepEqual(protocol.REQUEST_TYPES.setFollow, { direction: 'extension-to-host', kind: 'command' })
   assert.equal(protocol.requestSpec('state').kind, 'query')
   assert.equal(protocol.requestSpec('nope'), undefined)
   assert.equal(protocol.requestSpec(undefined), undefined)
+})
+
+test('normalizes follow-agent bridge requests', () => {
+  assert.deepEqual(protocol.normalizeFollowStateRequest({ type: 'followState' }), { type: 'followState' })
+  assert.deepEqual(protocol.normalizeSetFollowRequest({ type: 'setFollow', enabled: true }), { type: 'setFollow', enabled: true })
+  assert.throws(
+    () => protocol.normalizeSetFollowRequest({ type: 'setFollow' }),
+    error => error.status === 400 && /boolean/.test(error.message),
+  )
 })

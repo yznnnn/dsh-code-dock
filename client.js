@@ -59,7 +59,13 @@ window.__ModuleLoader__.load({
       return fetch(`${API}${path}`, init).then(async response => {
         let data = null
         try { data = await response.json() } catch { /* non-json */ }
-        if (!response.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${response.status}`)
+        if (!response.ok || data?.ok === false) {
+          const error = new Error(data?.error || `HTTP ${response.status}`)
+          error.status = response.status
+          error.data = data
+          if (typeof data?.code === 'string') error.code = data.code
+          throw error
+        }
         return data
       })
     }
@@ -349,6 +355,7 @@ window.__ModuleLoader__.load({
       clientId,
       sessionId,
       workspace,
+      generation,
       fetchImpl = (...args) => fetch(...args),
       onEvent,
       onInserted,
@@ -366,6 +373,7 @@ window.__ModuleLoader__.load({
         if (clientId !== undefined) query.push(`clientId=${encodeURIComponent(clientId)}`)
         if (workspace !== undefined) query.push(`workspace=${encodeURIComponent(workspace)}`)
         if (sessionId !== undefined) query.push(`sessionId=${encodeURIComponent(sessionId)}`)
+        if (Number.isInteger(generation)) query.push(`generation=${generation}`)
         const response = await fetchImpl(`${API}/events?${query.join('&')}`, { signal: controller?.signal })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const data = await response.json()
@@ -386,7 +394,7 @@ window.__ModuleLoader__.load({
             await fetchImpl(`${API}/ack`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ seq: cursor, clientId, sessionId }),
+              body: JSON.stringify({ seq: cursor, clientId, sessionId, generation }),
               signal: controller?.signal,
             })
           } catch { /* ack is advisory: the next poll carries `after` */ }
@@ -434,26 +442,24 @@ window.__ModuleLoader__.load({
       const cwd = typeof session?.cwd === 'string' && session.cwd !== '' ? session.cwd : undefined
       const [status, setStatus] = React.useState({ phase: 'loading' })
       const [frameUrl, setFrameUrl] = React.useState('')
+      const [generation, setGeneration] = React.useState(undefined)
       const [notice, setNotice] = React.useState('')
       const inputActions = props.inputActions
-      const [follow, setFollow] = React.useState(true)
+      const loadedKey = React.useRef('')
 
-      React.useEffect(() => {
-        let cancelled = false
-        request('/follow').then(data => {
-          if (!cancelled) setFollow(data?.follow === true)
-        }).catch(() => {})
-        return () => { cancelled = true }
-      }, [])
-
-      const toggleFollow = event => {
-        const enabled = event.target.checked
-        setFollow(enabled)
-        request('/follow', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ enabled }),
-        }).then(data => setFollow(data?.follow === true)).catch(() => setFollow(!enabled))
+      const applyOpen = data => {
+        setStatus(data)
+        setGeneration(Number.isInteger(data?.generation) ? data.generation : undefined)
+        setFrameUrl(typeof data.url === 'string' ? data.url : '')
+      }
+      const applyOpenError = error => {
+        const data = error?.data
+        if (error?.code === 'WORKSPACE_SWITCH_REQUIRED' || data?.code === 'WORKSPACE_SWITCH_REQUIRED') {
+          setStatus({ ...data, phase: 'switch-required', requestedWorkspace: cwd })
+          setFrameUrl('')
+          return
+        }
+        setStatus({ phase: 'error', error: String(error?.message ?? error) })
       }
 
       React.useEffect(() => {
@@ -466,6 +472,12 @@ window.__ModuleLoader__.load({
         if (!visible) {
           return () => { cancelled = true; controller.abort() }
         }
+        const key = `${props.sessionId ?? ''}\n${cwd ?? ''}`
+        if (loadedKey.current !== key) {
+          loadedKey.current = key
+          setFrameUrl('')
+          setGeneration(undefined)
+        }
         setStatus(previous => ({ ...previous, phase: 'starting', error: undefined }))
         request('/open', {
           method: 'POST',
@@ -474,11 +486,10 @@ window.__ModuleLoader__.load({
           signal: controller.signal,
         }).then(data => {
           if (cancelled) return
-          setStatus(data)
-          setFrameUrl(typeof data.url === 'string' ? data.url : '')
+          applyOpen(data)
         }).catch(error => {
           if (cancelled || error?.name === 'AbortError') return
-          setStatus({ phase: 'error', error: String(error?.message ?? error) })
+          applyOpenError(error)
         })
         return () => { cancelled = true; controller.abort() }
       }, [props.sessionId, cwd, visible])
@@ -490,6 +501,7 @@ window.__ModuleLoader__.load({
           clientId: CLIENT_ID,
           sessionId: props.sessionId,
           workspace: cwd,
+          generation,
           onEvent: event => insertSelection(inputActions, event, sessionInputFor(props.sessionId)),
           onInserted: () => {
             setNotice('Selection inserted into the draft')
@@ -502,7 +514,7 @@ window.__ModuleLoader__.load({
           client.stop()
           clearTimeout(noticeTimer)
         }
-      }, [visible, frameUrl, inputActions, props.sessionId, cwd])
+      }, [visible, frameUrl, generation, inputActions, props.sessionId, cwd])
 
       React.useEffect(() => {
         if (status.phase !== 'starting' || frameUrl !== '') return
@@ -523,16 +535,30 @@ window.__ModuleLoader__.load({
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId: props.sessionId, cwd, clientId: CLIENT_ID }),
         }).then(data => {
-          setStatus(data)
-          setFrameUrl(typeof data.url === 'string' ? data.url : '')
+          applyOpen(data)
         }).catch(error => {
-          setStatus({ phase: 'error', error: String(error?.message ?? error) })
+          if (error?.name === 'AbortError') return
+          applyOpenError(error)
         })
       }
 
       const phase = status?.phase ?? 'loading'
       const error = status?.error
       const failed = phase === 'error' || phase === 'stopped'
+      const switchRequired = phase === 'switch-required'
+      const switchWorkspace = () => {
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('Switching workspace closes the current Code Server and discards its unsaved changes and terminals. Continue?')) return
+        setStatus({ phase: 'starting' })
+        setFrameUrl('')
+        request('/open', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: props.sessionId, cwd, clientId: CLIENT_ID, switchWorkspace: true }),
+        }).then(applyOpen).catch(error => {
+          if (error?.name === 'AbortError') return
+          applyOpenError(error)
+        })
+      }
 
       return h('div', {
         style: {
@@ -544,14 +570,10 @@ window.__ModuleLoader__.load({
           background: 'var(--dsw-alias-bg-base)',
         },
       },
-      h('label', {
-        style: { display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto', cursor: 'pointer' },
-        title: 'agent 修改文件后自动在 Code Server 中打开并显示 diff',
-      },
-        h('input', { type: 'checkbox', checked: follow, onChange: toggleFollow }),
-        '跟随 agent 修改',
-      ),
       notice !== '' ? h('div', { style: { padding: '4px 10px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto' } }, notice) : null,
+      switchRequired ? h('div', { style: { padding: '12px', color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-wrap', overflow: 'auto' } },
+        h('div', null, `Code Server is already open for another workspace${status?.workspace ? ` (${status.workspace})` : ''}. Switching closes its editor, unsaved buffers and terminals.`),
+        h('button', { type: 'button', onClick: switchWorkspace, style: { marginTop: '8px', cursor: 'pointer' } }, 'Switch workspace')) : null,
       failed ? h('div', { style: { padding: '12px', color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-wrap', overflow: 'auto' } },
         h('div', null, error || 'code-server failed'),
         h('button', { type: 'button', onClick: retry, style: { marginTop: '8px', cursor: 'pointer' } }, 'Retry')) : null,
@@ -563,7 +585,7 @@ window.__ModuleLoader__.load({
           sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals',
           allow: 'clipboard-read; clipboard-write; fullscreen',
         })
-        : h('div', { style: { flex: '1 1 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dsw-alias-label-secondary)' } }, phase === 'waiting' ? 'Waiting for the session workspace…' : 'Starting code-server…'))
+        : (switchRequired || failed ? null : h('div', { style: { flex: '1 1 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--dsw-alias-label-secondary)' } }, phase === 'waiting' ? 'Waiting for the session workspace…' : 'Starting code-server…')))
     }
 
     return {

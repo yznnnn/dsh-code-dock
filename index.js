@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import protocol from './extension/shared/protocol.cjs'
 import { generateCommitMessage, normalizeCommitMessageRequest } from './lib/commit-message.js'
+import { Config, normalizeConfig } from './lib/config.js'
 import { createCodeServerManager } from './lib/code-server-manager.js'
 import {
   createCodeServerContextTool,
@@ -18,19 +19,27 @@ import {
   createCodeServerSymbolsTool,
   createCodeServerTerminalTool,
 } from './lib/code-server-tool.js'
+import { createEditorAccess } from './lib/editor-access.js'
 import { statusError } from './lib/errors.js'
 import { eventAcceptor } from './lib/event-routing.js'
 import { SelectionEvents } from './lib/events.js'
 import { changedLineRange, fileEditsFromToolResult } from './lib/follow-agent.js'
-import { expandHome, normalizeVersion } from './lib/platform.js'
+import { expandHome } from './lib/platform.js'
 import { createRuntimeProvisioner } from './lib/runtime-provisioner.js'
 import { createSessionModel } from './lib/session-model.js'
+import {
+  CODE_SERVER_FILE_EDIT_TOOLS,
+  CODE_SERVER_TERMINAL_TOOL,
+  enabledToolNames,
+  registerToolPolicy,
+} from './lib/tool-policy.js'
 
 const API = protocol.API_PREFIX
 const PACKAGE_DIR = path.dirname(fileURLToPath(import.meta.url))
 const EXTENSION_DIR = path.join(PACKAGE_DIR, 'extension')
 
 export const inject = ['connection', 'tools']
+export { Config }
 
 function token() {
   return randomBytes(24).toString('base64url')
@@ -46,11 +55,12 @@ function json(value, status = 200) {
 export const normalizeSelection = protocol.normalizeSelection
 
 export function apply(ctx, config = {}) {
+  config = normalizeConfig(config)
   const connection = ctx.connection ?? ctx.get('connection')
   if (connection === undefined) throw new Error('dsh-code-server requires the connection service')
 
-  const version = normalizeVersion(config.version ?? '4.150.0')
-  const installDir = path.resolve(expandHome(config.installDir ?? path.join(os.homedir(), '.dsh', 'code-server')))
+  const version = config.version
+  const installDir = path.resolve(expandHome(config.installDir || path.join(os.homedir(), '.dsh', 'code-server')))
   const events = new SelectionEvents()
   const sessionModel = createSessionModel({
     getAgents: () => ctx.get('agents'),
@@ -59,27 +69,53 @@ export function apply(ctx, config = {}) {
   // Lease: the last visible Code Server tab that successfully opened the
   // shared process. It owns event delivery and the commit-message model.
   let owner
+  const getAgents = () => ctx.get('agents')
+  const access = createEditorAccess({ getOwner: () => owner, getAgents })
   // Follow the agent: after a successful edit/write/apply_patch in the owner
   // session, reveal the changed lines and its before/after diff in code-server.
-  let followAgent = true
-  let codeServerOpenRegistered = false
-  const MAX_FOLLOW_DIFF_CHARS = 1_000_000
+  let followAgent = config.followByDefault
+  // Runtime capabilities exposed by the Code Server tab header. The persisted
+  // defaults come from Config; toggling here changes the current Host runtime
+  // without editing a profile file or restarting the plugin.
+  let capabilities = {
+    allowFileEdits: config.allowFileEdits,
+    allowTerminal: config.allowTerminal,
+  }
+  let registeredToolNames = []
+  const MAX_FOLLOW_DIFF_CHARS = config.maxFollowDiffChars
   let followQueue = Promise.resolve()
 
   const provisioner = createRuntimeProvisioner({ version, installDir, extensionDir: EXTENSION_DIR })
   const manager = createCodeServerManager({
     version,
     provisioner,
+    requestTimeoutMs: config.requestTimeoutMs,
+    healthTimeoutMs: config.healthTimeoutMs,
     gatewayToken: token(),
     bridgeToken: token(),
     onEvent: async (payload, options = {}) => {
       if (payload?.type === protocol.MESSAGE_TYPES.generateCommitMessage) {
         return handleGenerateCommitMessage(payload, options.signal)
       }
+      if (payload?.type === protocol.MESSAGE_TYPES.followState) {
+        protocol.normalizeFollowStateRequest(payload)
+        return { follow: followAgent }
+      }
+      if (payload?.type === protocol.MESSAGE_TYPES.setFollow) {
+        const request = protocol.normalizeSetFollowRequest(payload)
+        followAgent = request.enabled
+        log(`follow agent ${followAgent ? 'enabled' : 'disabled'}`)
+        return { follow: followAgent }
+      }
+      if (owner?.sessionId === undefined) throw statusError(409, 'No DSH session is associated with the open code-server window')
+      const status = manager.status()
+      if (status.phase !== 'running') throw statusError(409, 'Code Server is not running')
       events.publish({
         ...protocol.normalizeSelection(payload),
-        workspace: manager.status().workspace,
-        clientId: owner?.clientId,
+        workspace: status.workspace,
+        clientId: owner.clientId,
+        sessionId: owner.sessionId,
+        generation: status.generation,
       })
     },
     onStopped: () => {
@@ -88,6 +124,52 @@ export function apply(ctx, config = {}) {
     },
   })
   const log = manager.log
+  const toolFactories = {
+    code_server_open: createCodeServerOpenTool,
+    code_server_context: createCodeServerContextTool,
+    code_server_definition: createCodeServerDefinitionTool,
+    code_server_references: createCodeServerReferencesTool,
+    code_server_symbols: createCodeServerSymbolsTool,
+    code_server_terminal: createCodeServerTerminalTool,
+    code_server_format: createCodeServerFormatTool,
+    code_server_rename: createCodeServerRenameTool,
+    code_server_organize_imports: createCodeServerOrganizeImportsTool,
+  }
+  let toolsRegistry
+  const toolDisposers = new Map()
+
+  function refreshRegisteredToolNames() {
+    registeredToolNames = [...toolDisposers.keys()]
+  }
+
+  function registerToolByName(name) {
+    if (toolsRegistry === undefined || toolDisposers.has(name)) return
+    const create = toolFactories[name]
+    if (create === undefined) return
+    const tool = create({ manager, authorize: access.authorize, requestTimeoutMs: config.requestTimeoutMs })
+    const dispose = toolsRegistry.register(tool)
+    toolDisposers.set(name, dispose)
+    refreshRegisteredToolNames()
+  }
+
+  function unregisterToolByName(name) {
+    const dispose = toolDisposers.get(name)
+    if (dispose === undefined) return
+    toolDisposers.delete(name)
+    try { dispose() } catch (error) { log(`failed to unregister ${name}: ${String(error?.message ?? error)}`) }
+    refreshRegisteredToolNames()
+  }
+
+  function syncToolRegistrations() {
+    const wanted = new Set(enabledToolNames(capabilities))
+    for (const name of [...toolDisposers.keys()]) {
+      if (!wanted.has(name)) unregisterToolByName(name)
+    }
+    for (const name of wanted) {
+      if (!toolDisposers.has(name)) registerToolByName(name)
+    }
+    refreshRegisteredToolNames()
+  }
 
   async function handleOpen(request) {
     let body
@@ -102,13 +184,27 @@ export function apply(ctx, config = {}) {
     const clientId = typeof body?.clientId === 'string' && body.clientId.length > 0 && body.clientId.length <= 200
       ? body.clientId
       : undefined
+    if (requestedSessionId === undefined) return json({ ok: false, error: 'sessionId is required' }, 400)
+    if (clientId === undefined) return json({ ok: false, error: 'clientId is required' }, 400)
     try {
-      const result = await manager.open(workspace)
-      owner = { sessionId: requestedSessionId, clientId, workspace, at: Date.now() }
+      const previous = owner
+      const result = await manager.open(workspace, { switchWorkspace: body?.switchWorkspace === true })
+      if (previous !== undefined && (
+        previous.sessionId !== requestedSessionId
+        || previous.clientId !== clientId
+        || previous.workspace !== workspace
+      )) events.clear()
+      owner = { sessionId: requestedSessionId, clientId, workspace, at: Date.now(), generation: result.generation }
       return json(result)
     } catch (error) {
       const failed = manager.status()
-      return json({ ...failed, ok: false, error: failed.error ?? String(error?.message ?? error) }, 500)
+      const status = Number.isInteger(error?.status) ? error.status : 500
+      return json({
+        ...failed,
+        ok: false,
+        error: failed.error ?? String(error?.message ?? error),
+        ...(error?.code === undefined ? {} : { code: error.code }),
+      }, status)
     }
   }
 
@@ -188,14 +284,23 @@ export function apply(ctx, config = {}) {
     const after = Number(url.searchParams.get('after') ?? 0)
     const wait = Number(url.searchParams.get('wait') ?? 20_000)
     const clientId = url.searchParams.get('clientId') || undefined
+    const sessionId = url.searchParams.get('sessionId') || undefined
     const workspace = url.searchParams.get('workspace') || undefined
-    const subscriberId = clientId ?? 'anonymous'
+    const generationRaw = url.searchParams.get('generation')
+    const generation = generationRaw === null ? undefined : Number(generationRaw)
+    if (clientId === undefined || sessionId === undefined || workspace === undefined) {
+      return json({ ok: false, error: 'clientId, sessionId and workspace are required' }, 400)
+    }
+    if (generation !== undefined && !Number.isInteger(generation)) {
+      return json({ ok: false, error: 'generation must be an integer' }, 400)
+    }
+    const subscriberId = `${clientId}:${sessionId}`
     const pending = await events.poll({
       subscriberId,
       after: Number.isFinite(after) ? after : 0,
       waitMs: wait,
       signal: request.signal,
-      accept: eventAcceptor({ clientId, workspace }),
+      accept: eventAcceptor({ clientId, workspace, sessionId, generation }),
     })
     return json({ ok: true, events: pending, acked: events.cursorFor(subscriberId) })
   }
@@ -203,20 +308,50 @@ export function apply(ctx, config = {}) {
   async function handleAck(request) {
     let body
     try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid JSON body' }, 400) }
-    const subscriberId = typeof body?.clientId === 'string' && body.clientId !== '' ? body.clientId : 'anonymous'
+    if (typeof body?.clientId !== 'string' || body.clientId === '' || typeof body?.sessionId !== 'string' || body.sessionId === '') {
+      return json({ ok: false, error: 'clientId and sessionId are required' }, 400)
+    }
+    const subscriberId = `${body.clientId}:${body.sessionId}`
     events.ack(subscriberId, Number(body?.seq))
     return json({ ok: true })
   }
 
+  async function handleCapabilities(request) {
+    if (request.method === 'GET') return json({ ok: true, capabilities, tools: registeredToolNames })
+    let body
+    try { body = await request.json() } catch { return json({ ok: false, error: 'Invalid JSON body' }, 400) }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      return json({ ok: false, error: 'Body must be an object' }, 400)
+    }
+    const next = { ...capabilities }
+    for (const key of ['allowFileEdits', 'allowTerminal']) {
+      if (!(key in body)) continue
+      if (typeof body[key] !== 'boolean') return json({ ok: false, error: `${key} must be a boolean` }, 400)
+      next[key] = body[key]
+    }
+    const previous = capabilities
+    capabilities = next
+    try {
+      syncToolRegistrations()
+    } catch (error) {
+      capabilities = previous
+      try { syncToolRegistrations() } catch { /* preserve the original failure */ }
+      return json({ ok: false, error: String(error?.message ?? error) }, 500)
+    }
+    log(`agent capabilities: allowFileEdits=${capabilities.allowFileEdits}, allowTerminal=${capabilities.allowTerminal}`)
+    return json({ ok: true, capabilities, tools: registeredToolNames })
+  }
+
   const ownerSummary = () => owner === undefined
     ? undefined
-    : { sessionId: owner.sessionId, workspace: owner.workspace, at: owner.at }
+    : { sessionId: owner.sessionId, workspace: owner.workspace, at: owner.at, generation: owner.generation }
 
   const routes = [
-    { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary(), follow: followAgent, tool: codeServerOpenRegistered }) },
+    { path: `${API}/status`, methods: ['GET'], fetch: async () => json({ ...manager.status(), owner: ownerSummary(), follow: followAgent, tool: registeredToolNames.length > 0, tools: registeredToolNames, capabilities: { allowFileEdits: capabilities.allowFileEdits, allowTerminal: capabilities.allowTerminal } }) },
     { path: `${API}/open`, methods: ['POST'], fetch: handleOpen },
     { path: `${API}/open-at`, methods: ['POST'], fetch: handleOpenAt },
     { path: `${API}/follow`, methods: ['GET', 'POST'], fetch: handleFollow },
+    { path: `${API}/capabilities`, methods: ['GET', 'POST'], fetch: handleCapabilities },
     { path: `${API}/stop`, methods: ['POST'], fetch: async () => json(await manager.stop()) },
     { path: `${API}/events`, methods: ['GET'], fetch: handleEvents },
     { path: `${API}/ack`, methods: ['POST'], fetch: handleAck },
@@ -229,23 +364,33 @@ export function apply(ctx, config = {}) {
   }))
 
   if (typeof ctx.on === 'function') ctx.on('tools/result', handleToolResult)
+  registerToolPolicy(ctx, {
+    canUse: exec => {
+      access.authorize(exec)
+      if (manager.status().phase !== 'running') throw new Error('Code Server is not running')
+      if (CODE_SERVER_FILE_EDIT_TOOLS.includes(exec.name) && !capabilities.allowFileEdits) {
+        throw new Error('Code Server file-edit capability is disabled in the Code Server tab')
+      }
+      if (exec.name === CODE_SERVER_TERMINAL_TOOL && !capabilities.allowTerminal) {
+        throw new Error('Code Server terminal capability is disabled in the Code Server tab')
+      }
+    },
+  })
 
   const tools = ctx.get('tools') ?? ctx.tools
   if (tools !== undefined && typeof tools.register === 'function') {
-    ctx.effect(() => tools.register(createCodeServerOpenTool({ manager, getOwner: () => owner })), 'code-server open tool')
-    ctx.effect(() => tools.register(createCodeServerContextTool({ manager, getOwner: () => owner })), 'code-server context tool')
-    ctx.effect(() => tools.register(createCodeServerDefinitionTool({ manager, getOwner: () => owner })), 'code-server definition tool')
-    ctx.effect(() => tools.register(createCodeServerReferencesTool({ manager, getOwner: () => owner })), 'code-server references tool')
-    ctx.effect(() => tools.register(createCodeServerSymbolsTool({ manager, getOwner: () => owner })), 'code-server symbols tool')
-    ctx.effect(() => tools.register(createCodeServerTerminalTool({ manager, getOwner: () => owner })), 'code-server terminal tool')
-    ctx.effect(() => tools.register(createCodeServerFormatTool({ manager, getOwner: () => owner })), 'code-server format tool')
-    ctx.effect(() => tools.register(createCodeServerRenameTool({ manager, getOwner: () => owner })), 'code-server rename tool')
-    ctx.effect(() => tools.register(createCodeServerOrganizeImportsTool({ manager, getOwner: () => owner })), 'code-server organize imports tool')
-    codeServerOpenRegistered = true
-    log('registered tools: code_server_open, code_server_context, code_server_definition, code_server_references, code_server_symbols, code_server_terminal, code_server_format, code_server_rename, code_server_organize_imports')
+    toolsRegistry = tools
+    syncToolRegistrations()
+    log(`registered tools: ${registeredToolNames.join(', ')}`)
   }
 
   ctx.effect(() => () => {
+    for (const dispose of toolDisposers.values()) {
+      try { dispose() } catch { /* the tools service may already be disposing */ }
+    }
+    toolDisposers.clear()
+    registeredToolNames = []
+    toolsRegistry = undefined
     for (const dispose of disposers) {
       try { Promise.resolve(dispose()).catch(() => {}) } catch { /* ignore */ }
     }

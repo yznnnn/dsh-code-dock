@@ -19,6 +19,8 @@ const API_PREFIX = '/api/dsh-code-server'
 const MESSAGE_TYPES = Object.freeze({
   selection: 'selection',
   generateCommitMessage: 'generateCommitMessage',
+  followState: 'followState',
+  setFollow: 'setFollow',
 })
 
 /**
@@ -51,6 +53,8 @@ const REQUEST_TYPES = Object.freeze({
   organizeImports: { direction: 'host-to-extension', kind: 'command' },
   selection: { direction: 'extension-to-host', kind: 'notify' },
   generateCommitMessage: { direction: 'extension-to-host', kind: 'query' },
+  followState: { direction: 'extension-to-host', kind: 'query' },
+  setFollow: { direction: 'extension-to-host', kind: 'command' },
 })
 
 /** Look up one request type's direction and kind; undefined for unknown types. */
@@ -129,6 +133,20 @@ function normalizeSelection(payload) {
   }
 }
 
+function normalizeFollowStateRequest(payload) {
+  if (payload === null || typeof payload !== 'object' || payload.type !== MESSAGE_TYPES.followState) {
+    throw protocolError(400, 'Unsupported follow state request')
+  }
+  return { type: MESSAGE_TYPES.followState }
+}
+
+function normalizeSetFollowRequest(payload) {
+  if (payload === null || typeof payload !== 'object' || payload.type !== MESSAGE_TYPES.setFollow || typeof payload.enabled !== 'boolean') {
+    throw protocolError(400, 'setFollow requires a boolean enabled value')
+  }
+  return { type: MESSAGE_TYPES.setFollow, enabled: payload.enabled }
+}
+
 /**
  * Validate and detach one bridge request. The extension already truncates
  * diffs, but the Host remains the trust boundary for its own prompt budget.
@@ -203,6 +221,8 @@ module.exports = {
   DRAG_PAYLOAD_FIELDS,
   protocolError,
   normalizeSelection,
+  normalizeFollowStateRequest,
+  normalizeSetFollowRequest,
   normalizeCommitMessageRequest,
   normalizeOpenAtRequest,
 }

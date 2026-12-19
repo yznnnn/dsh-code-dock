@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-code-server",
-  "version": "0.4.8",
+  "version": "0.5.2",
   "private": true,
   "description": "Run code-server in a DeepSeek Harness sidebar tab, send editor selections into the DSH composer, and generate commit messages with the current session model.",
   "type": "module",
@@ -38,9 +38,12 @@
   },
   "engines": {
     "dsh": "^0.3.0-rc.3",
-    "node": ">=20"
+    "node": ">=20.3"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
   }
 }

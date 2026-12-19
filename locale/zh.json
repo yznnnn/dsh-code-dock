@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Code Server",
-    "description": "在会话右侧栏运行 code-server，管理其生命周期，并把编辑器选区插入 DSH 输入框。"
+    "description": "在会话右侧栏运行 code-server，提供只读编辑器上下文、受控的语义编辑与终端能力，并把选区插入 DSH 输入框。"
   }
 }

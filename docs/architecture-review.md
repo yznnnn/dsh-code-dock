@@ -379,7 +379,7 @@ node --test --test-isolation=none test/*.test.mjs
   `before.length + after.length <= 1_000_000`，再 `manager.openDiff(path, before, after)` 发 control server
   `/diff`。扩展用 `TextDocumentContentProvider`（`dsh-code-server-diff:` scheme）+ `vscode.diff` 打开
   before/after diff 预览标签。follow 任务按队列串行，`openAt` 完成后才打开 diff。
-- 开关：`GET/POST /api/dsh-code-server/follow`（默认开）；Code Server 标签顶部有「跟随 agent 修改」复选框。
+- 开关：`GET/POST /api/dsh-code-server/follow`（默认开）；Code Server 标签顶部有「跟随 agent 修改」复选框（0.5.1 已迁移到 code-server 底部状态栏）。
   `/status` 也返回 `follow`。非 owner 会话、失败的工具结果、manager 未 running 时都不跟随。
 - 版本 0.4.3：改 extension/extension.js 需要重新安装 VSIX，`extension/package.json` 与根 `package.json` 升版，
   marker 变为 `0.4.3:4.150.0`。
@@ -454,3 +454,44 @@ node --test --test-isolation=none test/*.test.mjs
 - 单测 118 项通过。
 - 0.4.8 修正：`terminalRead` 输出额外剥离 OSC 转义（`ESC ] 633 ; C BEL` 等 shell integration 标记）；
   `organizeImports` 的 changed 改为对比命令前后文本（命令异步生效，之前误报 `changed:false`）。
+
+## 16. P0/P1 边界修复（v0.5.0，2026-12-19）
+
+- **会话授权**：`owner` 仍是最后打开共享进程的可见标签，但工具调用现在由 `exec.agent.session.id`
+  验证；仅 owner 及其 DSH 子代理链（`header.origin === 'subagent'` 且 `parentSession` 可追溯）可用，
+  无关会话和 rewind/fork 被拒绝。相对路径与绝对路径都做真实路径检查，工作区外的工具路径被拒绝；
+  `state` 和 LSP 结果按 owner workspace 过滤。
+- **能力与审批**：默认只注册 5 个只读工具。`allowFileEdits` 开启后才注册格式化、重命名、整理 import；
+  `allowTerminal` 开启后才注册可见终端。高影响操作在 `tools/pre-execute` 返回 `ask`，由 DSH
+  `ctx.approval` 记录和裁决；当前配置的 `never` 策略会直接拒绝。审批不等于沙箱，终端仍在 DSH
+  Host 用户权限下运行，这一点在 README 和工具原因文本中明确。
+- **会话 UI 能力开关（暂时隐藏）**：Code Server 标签头部曾有 `Code Server 专属工具` 复选框，
+  调用 `POST /api/dsh-code-server/capabilities` 动态注册/注销工具；现在按用户要求隐藏该组 UI。
+  `allowFileEdits` / `allowTerminal` 默认仍为 `false`，四个专属工具不注册给 agent；Host 接口保留用于后续权限设计。
+- **跟随开关迁移**：`跟随 DSH 修改` 从 DSH 标签头部移到 code-server 底部状态栏；扩展通过 bridge
+  `followState` / `setFollow` 与 Host 同步，点击即切换，DSH 客户端不再渲染额外 header row。
+  CUA 已验证 VSIX `0.5.2`（marker `0.5.2:4.150.0`）、底部状态栏 `eye 跟随 DSH 修改 → eye-closed 跟随 DSH 修改 → eye 跟随 DSH 修改` 双向切换。
+- **事件隔离**：事件增加 `sessionId`、`generation`；`/events` 要求 clientId/sessionId/workspace，
+  acceptor 严格匹配全部目标字段；`/ack` 的订阅者键包含 sessionId；owner 变化时清空事件与游标。
+- **工作区切换保护**：`manager.open(workspace)` 对另一个 workspace 返回
+  `409 WORKSPACE_SWITCH_REQUIRED`，不再自动杀共享进程；客户端显示显式“切换工作区”按钮，确认后
+  才传入 `switchWorkspace: true`，并提示未保存缓冲区和终端会丢失。
+- **取消、超时与生命周期**：DSH 工具声明 `timeoutMs`，把 `exec.signal` 贯穿 manager fetch；
+  manager 为每次请求建立超时和停止时的取消信号。`stop()` 会取消进行中的启动/下载；启动期间
+  spawn error 不再成为未处理的 EventEmitter error；Host 异常退出由独立 watchdog 回收
+  code-server 进程树，正常停止会关闭 watchdog。`Config` 改为原生 Schemastery schema，支持
+  `allowFileEdits`、`allowTerminal`、`followByDefault`、`requestTimeoutMs`、`healthTimeoutMs`、
+  `maxFollowDiffChars` 等配置。
+- **VSIX 边界**：格式化、语义重命名和整理 import 在应用 `WorkspaceEdit` 前验证 workspace folder；
+  重命名 provider 若返回工作区外文件会在应用前失败。
+- **自测**：139 项单测，138 通过、1 项 Windows 符号链接权限跳过；DSH 重载后
+  `Config.listConfigs` 为 `status: schema`。CUA 实机打开 Code Server 工作台，确认
+  `local.dsh-code-bridge-0.5.2` / marker `0.5.2:4.150.0`、watchdog 子进程运行；
+  `client.js` 当前行经 `Ctrl+Alt+D` 插入 DSH 草稿（随后清理）；跨 workspace 会话显示
+  `Switch workspace` 提示，确认后重启回原 workspace。CUA 发现切换提示页同时显示
+  `Starting code-server…` 的 UI 问题，已修复并重载复测。会话日志 tool-registry 仅列出
+  5 个只读工具。审批实机：临时开启 `allowTerminal` / `allowFileEdits`，切到
+  `read-only` + `approval: ask`，调用 `code_server_terminal` 执行 `echo DSH_APPROVAL_TEST`，
+  审计记录为 `approval/asked` → `approval/decided: allowed-once`，终端输出正确并已关闭；随后恢复
+  `danger-full-access` + `approval: never`，移除临时配置并重载回 5 个只读工具。未单独实机验证
+  `ask → rejected/cancelled` 或 `never → rejected`；未强杀 Host 验证 watchdog 回收，A→B 事件时序仍由单测覆盖。
