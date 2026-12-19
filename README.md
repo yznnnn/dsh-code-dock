@@ -18,7 +18,11 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 `notify`（确认收到，`result: { received: true }`）。两条传输：Host → 扩展走扩展的 control server
 `POST /request`（`x-dsh-token`）；扩展 → Host 走网关 bridge。
 
-### Host → code-server 扩展：命令（command）
+其中 **Host → code-server 扩展** 这一套能力可以叫 **Code Server Use**（类比 computer use）——agent 对编辑器的
+「观察」（query）与「操作」（command）。区别是 computer use 是像素级的（截图 + 坐标点击），Code Server Use
+是语义级的（LSP + 编辑器命令），更准、也更省 token。下面的 Agent 工具就是这套能力的入口。
+
+### Code Server Use · 动作（command）
 
 | 请求 | 一句话 | 实际例子 |
 |---|---|---|
@@ -30,7 +34,7 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 | `rename` | LSP 语义重命名（跨文件）并保存 | `code_server_rename`：`normalizeEditorAction` → `normalizeEditorRequest` |
 | `organizeImports` | 整理 import（删未用、排序） | `code_server_organize_imports` |
 
-### Host → code-server 扩展：查询（query）
+### Code Server Use · 观察（query）
 
 | 请求 | 一句话 | 实际例子 |
 |---|---|---|
