@@ -105,6 +105,16 @@ test('the unified request table covers both directions and their kinds', () => {
   assert.deepEqual(protocol.REQUEST_TYPES.definition, { direction: 'host-to-extension', kind: 'query' })
   assert.deepEqual(protocol.REQUEST_TYPES.references, { direction: 'host-to-extension', kind: 'query' })
   assert.deepEqual(protocol.REQUEST_TYPES.documentSymbol, { direction: 'host-to-extension', kind: 'query' })
+  assert.equal(protocol.REQUEST_TYPES.terminalRun.kind, 'command')
+  assert.equal(protocol.REQUEST_TYPES.terminalList.kind, 'query')
+  assert.equal(protocol.REQUEST_TYPES.terminalRead.kind, 'query')
+  assert.equal(protocol.REQUEST_TYPES.terminalStop.kind, 'command')
+  assert.equal(protocol.REQUEST_TYPES.format.kind, 'command')
+  assert.equal(protocol.REQUEST_TYPES.rename.kind, 'command')
+  assert.equal(protocol.REQUEST_TYPES.organizeImports.kind, 'command')
+  for (const type of ['terminalRun', 'terminalList', 'terminalRead', 'terminalStop', 'format', 'rename', 'organizeImports']) {
+    assert.equal(protocol.REQUEST_TYPES[type].direction, 'host-to-extension', type)
+  }
   assert.deepEqual(protocol.REQUEST_TYPES.selection, { direction: 'extension-to-host', kind: 'notify' })
   assert.deepEqual(protocol.REQUEST_TYPES.generateCommitMessage, { direction: 'extension-to-host', kind: 'query' })
   assert.equal(protocol.requestSpec('state').kind, 'query')

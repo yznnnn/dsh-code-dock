@@ -14,6 +14,9 @@ const MAX_ACTION_BODY_BYTES = 16 * 1024 * 1024
 const MAX_DIFF_DOCUMENTS = 64
 const diffDocuments = new Map()
 let diffSequence = 0
+const MAX_TERMINAL_OUTPUT = 64 * 1024
+const terminals = new Map()
+let terminalSequence = 0
 
 function eventUrl() {
   return process.env[protocol.ENV_NAMES.eventUrl] || ''
@@ -295,6 +298,149 @@ function toSymbolInfos(found) {
   return symbols
 }
 
+function stripAnsi(text) {
+  return text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+}
+
+function appendTerminalOutput(entry, chunk) {
+  entry.output += stripAnsi(chunk)
+  if (entry.output.length > MAX_TERMINAL_OUTPUT) entry.output = entry.output.slice(-MAX_TERMINAL_OUTPUT)
+}
+
+function waitForShellIntegration(terminal, timeoutMs) {
+  if (terminal.shellIntegration !== undefined) return Promise.resolve(terminal.shellIntegration)
+  return new Promise(resolve => {
+    let subscription
+    const timer = setTimeout(() => { subscription?.dispose(); resolve(undefined) }, timeoutMs)
+    subscription = vscode.window.onDidChangeTerminalShellIntegration(event => {
+      if (event.terminal !== terminal) return
+      clearTimeout(timer)
+      subscription.dispose()
+      resolve(event.shellIntegration)
+    })
+  })
+}
+
+async function startTerminal(action) {
+  const name = action.name ?? `DSH: ${action.command.length > 40 ? `${action.command.slice(0, 40)}…` : action.command}`
+  const terminal = vscode.window.createTerminal({ name })
+  const id = `t${++terminalSequence}`
+  const entry = { id, name, command: action.command, terminal, running: true, exitCode: undefined, output: '', execution: undefined }
+  terminals.set(id, entry)
+  terminal.show(true)
+  const integration = await waitForShellIntegration(terminal, 8000)
+  if (integration === undefined) {
+    terminal.sendText(action.command)
+  } else {
+    const execution = integration.executeCommand(action.command)
+    entry.execution = execution
+    void (async () => {
+      try {
+        for await (const chunk of execution.read()) appendTerminalOutput(entry, chunk)
+      } catch { /* output stream ended */ }
+    })()
+  }
+  return { id, name, command: action.command, running: true }
+}
+
+function listTerminals() {
+  return {
+    terminals: [...terminals.values()].map(entry => ({
+      id: entry.id,
+      name: entry.name,
+      command: entry.command,
+      running: entry.running,
+      ...(entry.exitCode === undefined ? {} : { exitCode: entry.exitCode }),
+    })),
+  }
+}
+
+function readTerminal(action) {
+  const entry = terminals.get(action.id)
+  if (entry === undefined) throw new Error(`unknown terminal: ${action.id}`)
+  return {
+    id: entry.id,
+    name: entry.name,
+    command: entry.command,
+    running: entry.running,
+    ...(entry.exitCode === undefined ? {} : { exitCode: entry.exitCode }),
+    output: entry.output,
+  }
+}
+
+function stopTerminal(action) {
+  const entry = terminals.get(action.id)
+  if (entry === undefined) throw new Error(`unknown terminal: ${action.id}`)
+  entry.running = false
+  entry.terminal.dispose()
+  return { id: entry.id, stopped: true }
+}
+
+function actionDocumentUri(action) {
+  if (action.path !== undefined) return vscode.Uri.file(action.path)
+  const editor = vscode.window.activeTextEditor
+  if (editor === undefined) throw new Error('no active editor: pass path')
+  return editor.document.uri
+}
+
+async function formatDocumentAction(action) {
+  const uri = actionDocumentUri(action)
+  const document = await vscode.workspace.openTextDocument(uri)
+  const config = vscode.workspace.getConfiguration('editor', uri)
+  const options = { tabSize: Number(config.get('tabSize') ?? 2), insertSpaces: config.get('insertSpaces') !== false }
+  const edits = await vscode.commands.executeCommand('vscode.executeFormatDocumentProvider', uri, options)
+  if (!Array.isArray(edits) || edits.length === 0) return { path: uri.fsPath, changed: false, edits: 0 }
+  const workspaceEdit = new vscode.WorkspaceEdit()
+  for (const textEdit of edits) workspaceEdit.replace(uri, textEdit.range, textEdit.newText)
+  const applied = await vscode.workspace.applyEdit(workspaceEdit)
+  if (applied) await document.save()
+  return { path: uri.fsPath, changed: applied === true, edits: edits.length }
+}
+
+async function renameSymbolAction(action) {
+  let uri
+  let position
+  if (action.path !== undefined) {
+    uri = vscode.Uri.file(action.path)
+    position = new vscode.Position((action.line ?? 1) - 1, (action.column ?? 1) - 1)
+  } else {
+    const editor = vscode.window.activeTextEditor
+    if (editor === undefined) throw new Error('no active editor: pass path, line and column')
+    uri = editor.document.uri
+    position = editor.selection.active
+  }
+  const edit = await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', uri, position, action.newName)
+  if (edit === undefined || edit === null) return { changed: false, files: [] }
+  const files = []
+  if (typeof edit.entries === 'function') {
+    for (const [entryUri] of edit.entries()) files.push(entryUri.fsPath)
+  }
+  const applied = await vscode.workspace.applyEdit(edit)
+  if (applied) {
+    for (const file of files) {
+      try {
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file))
+        await document.save()
+      } catch { /* ignore */ }
+    }
+  }
+  return { changed: applied === true, files }
+}
+
+async function organizeImportsAction(action) {
+  const uri = actionDocumentUri(action)
+  const document = await vscode.workspace.openTextDocument(uri)
+  await vscode.window.showTextDocument(document, { preview: false })
+  const before = document.getText()
+  await vscode.commands.executeCommand('editor.action.organizeImports')
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const changed = document.getText() !== before
+  if (changed) await document.save()
+  return { path: uri.fsPath, changed }
+}
+
 function startControlServer(port, token) {
   controlServer = http.createServer(async (req, res) => {
     try {
@@ -358,6 +504,20 @@ function startControlServer(port, token) {
         if (uri === undefined) throw new Error('no active editor: pass a path')
         const found = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', uri)
         result = { symbols: toSymbolInfos(found) }
+      } else if (action.type === 'terminalRun') {
+        result = await startTerminal(action)
+      } else if (action.type === 'terminalList') {
+        result = listTerminals()
+      } else if (action.type === 'terminalRead') {
+        result = readTerminal(action)
+      } else if (action.type === 'terminalStop') {
+        result = stopTerminal(action)
+      } else if (action.type === 'format') {
+        result = await formatDocumentAction(action)
+      } else if (action.type === 'rename') {
+        result = await renameSymbolAction(action)
+      } else if (action.type === 'organizeImports') {
+        result = await organizeImportsAction(action)
       }
       json(res, 200, result === undefined ? { ok: true } : { ok: true, result })
     } catch (error) {
@@ -381,6 +541,19 @@ function activate(context) {
       provideTextDocumentContent(uri) {
         return diffDocuments.get(uri.toString()) ?? ''
       },
+    }),
+    vscode.window.onDidEndTerminalShellExecution(event => {
+      for (const entry of terminals.values()) {
+        if (entry.terminal === event.terminal && entry.running) {
+          entry.running = false
+          entry.exitCode = event.exitCode
+        }
+      }
+    }),
+    vscode.window.onDidCloseTerminal(terminal => {
+      for (const entry of terminals.values()) {
+        if (entry.terminal === terminal) entry.running = false
+      }
     }),
   )
 

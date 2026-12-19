@@ -82,3 +82,32 @@ test('rejects malformed and unknown editor actions', () => {
   assert.throws(() => normalizeEditorAction({ type: 'diff', path: 'a.ts', before: 1, after: 'x' }), /before and after/)
   assert.throws(() => normalizeEditorAction({ type: 'diff', path: '' }), /path/)
 })
+
+test('normalizes terminal, format, rename and organizeImports actions', () => {
+  assert.deepEqual(normalizeEditorAction({ type: 'terminalRun', command: 'npm run dev' }), {
+    type: 'terminalRun',
+    command: 'npm run dev',
+    name: undefined,
+  })
+  assert.deepEqual(normalizeEditorAction({ type: 'terminalRun', command: 'npm test', name: 'tests' }), {
+    type: 'terminalRun',
+    command: 'npm test',
+    name: 'tests',
+  })
+  assert.throws(() => normalizeEditorAction({ type: 'terminalRun' }), /command/)
+  assert.deepEqual(normalizeEditorAction({ type: 'terminalList' }), { type: 'terminalList' })
+  assert.deepEqual(normalizeEditorAction({ type: 'terminalRead', id: 't1' }), { type: 'terminalRead', id: 't1' })
+  assert.deepEqual(normalizeEditorAction({ type: 'terminalStop', id: 't1' }), { type: 'terminalStop', id: 't1' })
+  assert.throws(() => normalizeEditorAction({ type: 'terminalRead' }), /id/)
+  assert.deepEqual(normalizeEditorAction({ type: 'format' }), { type: 'format', path: undefined })
+  assert.deepEqual(normalizeEditorAction({ type: 'format', path: 'a.ts' }), { type: 'format', path: 'a.ts' })
+  assert.deepEqual(normalizeEditorAction({ type: 'organizeImports', path: 'a.ts' }), { type: 'organizeImports', path: 'a.ts' })
+  assert.deepEqual(normalizeEditorAction({ type: 'rename', path: 'a.ts', line: 3, column: 5, newName: 'bar' }), {
+    type: 'rename',
+    path: 'a.ts',
+    line: 3,
+    column: 5,
+    newName: 'bar',
+  })
+  assert.throws(() => normalizeEditorAction({ type: 'rename', path: 'a.ts' }), /newName/)
+})

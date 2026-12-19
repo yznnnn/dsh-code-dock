@@ -41,6 +41,35 @@ function normalizeEditorAction(payload) {
       path: typeof payload.path === 'string' && payload.path !== '' ? payload.path : undefined,
     }
   }
+  if (payload.type === 'terminalRun') {
+    if (typeof payload.command !== 'string' || payload.command.trim() === '') throw new Error('terminalRun requires a command')
+    return {
+      type: 'terminalRun',
+      command: payload.command,
+      name: typeof payload.name === 'string' && payload.name !== '' ? payload.name : undefined,
+    }
+  }
+  if (payload.type === 'terminalList') return { type: 'terminalList' }
+  if (payload.type === 'terminalRead' || payload.type === 'terminalStop') {
+    if (typeof payload.id !== 'string' || payload.id === '') throw new Error(`${payload.type} requires an id`)
+    return { type: payload.type, id: payload.id }
+  }
+  if (payload.type === 'format' || payload.type === 'organizeImports') {
+    return {
+      type: payload.type,
+      path: typeof payload.path === 'string' && payload.path !== '' ? payload.path : undefined,
+    }
+  }
+  if (payload.type === 'rename') {
+    if (typeof payload.newName !== 'string' || payload.newName === '') throw new Error('rename requires newName')
+    return {
+      type: 'rename',
+      path: typeof payload.path === 'string' && payload.path !== '' ? payload.path : undefined,
+      line: Number.isInteger(payload.line) && payload.line >= 1 ? payload.line : undefined,
+      column: Number.isInteger(payload.column) && payload.column >= 1 ? payload.column : undefined,
+      newName: payload.newName,
+    }
+  }
   throw new Error(`unsupported editor action: ${String(payload.type)}`)
 }
 

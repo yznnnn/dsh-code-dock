@@ -42,6 +42,13 @@ const REQUEST_TYPES = Object.freeze({
   definition: { direction: 'host-to-extension', kind: 'query' },
   references: { direction: 'host-to-extension', kind: 'query' },
   documentSymbol: { direction: 'host-to-extension', kind: 'query' },
+  terminalRun: { direction: 'host-to-extension', kind: 'command' },
+  terminalList: { direction: 'host-to-extension', kind: 'query' },
+  terminalRead: { direction: 'host-to-extension', kind: 'query' },
+  terminalStop: { direction: 'host-to-extension', kind: 'command' },
+  format: { direction: 'host-to-extension', kind: 'command' },
+  rename: { direction: 'host-to-extension', kind: 'command' },
+  organizeImports: { direction: 'host-to-extension', kind: 'command' },
   selection: { direction: 'extension-to-host', kind: 'notify' },
   generateCommitMessage: { direction: 'extension-to-host', kind: 'query' },
 })

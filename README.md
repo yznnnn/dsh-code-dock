@@ -24,6 +24,11 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 |---|---|---|
 | `open` | 打开文件并选中行范围 | 右键文件链接 →「在 Code Server 中打开」；agent 调 `code_server_open`；follow agent 改完文件后自动跳到改动行 |
 | `diff` | 打开 before/after diff 标签 | follow agent 改完文件后自动弹出 `xxx (DSH 修改)` diff |
+| `terminalRun` | 在 code-server 集成终端里跑命令（可见、可接管） | agent 起 `npm run dev` → 终端出现在编辑器里，你能看到日志、能 Ctrl+C；一次性命令 agent 仍用自己的终端工具 |
+| `terminalStop` | 停掉 agent 起的终端 | 关掉 dev server |
+| `format` | 用项目 formatter 格式化并保存 | `code_server_format`：agent 改完文件后统一成项目风格 |
+| `rename` | LSP 语义重命名（跨文件）并保存 | `code_server_rename`：`normalizeEditorAction` → `normalizeEditorRequest` |
+| `organizeImports` | 整理 import（删未用、排序） | `code_server_organize_imports` |
 
 ### Host → code-server 扩展：查询（query）
 
@@ -33,6 +38,8 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 | `definition` | 查符号定义位置（LSP） | `code_server_definition`：光标在调用处问“这个函数在哪定义的” → 返回定义位置 |
 | `references` | 查符号引用位置（LSP） | `code_server_references`：改签名前问“谁在用它” → 返回引用列表 |
 | `documentSymbol` | 查文件大纲（LSP） | `code_server_symbols`：“client.js 大概什么结构？” → 函数/类 + 行号大纲 |
+| `terminalList` | 列出 agent 起的终端（running / exitCode） | `code_server_terminal {action:"list"}`：知道 dev server 还活着没 |
+| `terminalRead` | 读终端输出（tail） | `code_server_terminal {action:"read", id:"t1"}`：看 `listening on :3000` 或报错日志 |
 
 ### code-server 扩展 → Host
 
@@ -50,6 +57,10 @@ Host ↔ code-server 扩展 之间的所有交互都是**统一的请求模型**
 | `code_server_definition({ path?, line?, column? })` | 查符号定义（`definition` 查询） |
 | `code_server_references({ path?, line?, column? })` | 查符号引用（`references` 查询） |
 | `code_server_symbols({ path? })` | 文件大纲（`documentSymbol` 查询） |
+| `code_server_terminal({ action, command?, name?, id? })` | 可见终端：`run` / `list` / `read` / `stop`（`terminalRun` / `terminalList` / `terminalRead` / `terminalStop`） |
+| `code_server_format({ path? })` | 格式化（`format`） |
+| `code_server_rename({ path?, line?, column?, newName })` | 语义重命名（`rename`） |
+| `code_server_organize_imports({ path? })` | 整理 import（`organizeImports`） |
 
 ### 其他
 
@@ -118,7 +129,7 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 ## 当前验证状态
 
 - 以下实机 / CUA 记录基于 P0 重构前的 0.4.1；0.4.2 的实机回归见下（P0/P1 之后）。0.4.2 首次启动会因扩展版本变化自动重装 VSIX。
-- 单元测试：`npm test`，114 项通过（含 24 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析、`vscode-remote://` URI 等）；P0 新增 protocol / session-model / code-server-manager / runtime-provisioner 单测；P1 新增 events / event-routing / client-event 单测（after 游标、每订阅者 ack、ack 丢失不重插、clientId/workspace 过滤）；新增 3 项 CodeServerManager 生命周期并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）；新增 open-at 请求归一化与 `manager.editorRequest` 单测；新增 follow-agent 单测（改动行范围、edit / write / apply_patch 结果解析）；新增 editor-actions 归一化与 `code_server_open` / `code_server_context` / `code_server_definition` / `code_server_references` / `code_server_symbols` 工具单测。本机沙箱可用 `node --test --test-isolation=none test/*.test.mjs` 运行；
+- 单元测试：`npm test`，118 项通过（含 24 项选区/拖拽单测：payload 只含绝对路径与行号、旧扩展附带的 `text`/`relativePath` 等字段被丢弃、文件引用 chip 的 label/ref/appearance、SessionInput.addReferences 插入、source codec、code-server 拖拽数据解析、`vscode-remote://` URI 等）；P0 新增 protocol / session-model / code-server-manager / runtime-provisioner 单测；P1 新增 events / event-routing / client-event 单测（after 游标、每订阅者 ack、ack 丢失不重插、clientId/workspace 过滤）；新增 3 项 CodeServerManager 生命周期并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）；新增 open-at 请求归一化与 `manager.editorRequest` 单测；新增 follow-agent 单测（改动行范围、edit / write / apply_patch 结果解析）；新增 editor-actions 归一化与 `code_server_open` / `code_server_context` / `code_server_definition` / `code_server_references` / `code_server_symbols` 工具单测。本机沙箱可用 `node --test --test-isolation=none test/*.test.mjs` 运行；
 - 0.4.2 实机回归（P1）：重载 Host 插件后重新选中 Code Server 标签 → marker `0.4.2:4.150.0`、扩展目录 `local.dsh-code-bridge-0.4.2`、code-server 重启并加载工作台；Ctrl+Alt+D 把 `package.json 1-46` 引用 chip 插入当前草稿（经新的 event client 与 clientId 定向投递），随后清空草稿。commit message 复验：2026-12-18 14:07 在 agent turn 进行中运行 `DSH: Generate commit message`（空要求）→ 状态栏出现 `DSH: commit message inserted`，SCM 输入框得到针对当前 2 文件 diff 的 `fix(code-server): 串行化启动与停止命令，避免并发竞态`；此前 33 文件 / 60k diff 时的挂起未复现（原因未证实），随后清空 SCM 输入框；
 - 生命周期竞态（P1 遗留）：`lib/code-server-manager.js` 移除 `startPromise` 单飞与 `stopping` 布尔，改为串行队列，`open`/`stop` 按调用顺序执行；新增 3 项并发单测（stop 中 open、慢启动期间 stop 后 open、不同 workspace 并发 open）。当时单测 82 项通过；
 - open-at-line（接入预留 control server）：文件右键菜单新增「在 Code Server 中打开」（`contextMenus` 的 `file` target）。Host 新增 `POST /api/dsh-code-server/open-at` → `manager.openAt` → 扩展 control server `/open`（`x-dsh-token`）→ code-server 打开文件并选中行；默认文件引用点击仍是 DSH 内置预览。实机验证：右键工具行「编辑 test\...」→ 在 Code Server 中打开 → code-server 切到 `protocol.test.mjs` 标签（状态栏 `行 1，列 40 (已选择39)`）；另从页面 console 直接调用 `/open-at`（line 10）打开了 `client.js`；
@@ -126,6 +137,8 @@ VSIX 源在 `extension/`；宿主会在需要时把它打包成 store-only ZIP �
 - 编辑器动作通道 + agent 工具（0.4.4）：Host→扩展 收敛为单一 `POST /action`（`{ type, ...params }`，扩展侧 `normalizeEditorAction` 归一化 + dispatch 表；`manager.editorAction(type, params)` 取代 `openAt` / `openDiff`）；新增 DSH 工具 `code_server_open({ path, line?, endLine? })`，Code Server 标签打开且 code-server running 时生效（相对路径按 workspace 解析；不限调用会话，子代理也可用），agent 可主动把用户带到某行；
 - 统一请求模型 + state 查询（0.4.5）：两条通道统一为 `{ type, ... }` 请求 → `{ ok: true, result?, error? }` 响应信封；`protocol.REQUEST_TYPES` 记录每个 type 的 direction / kind（command / query / notify）。扩展 control server 改为 `POST /request`（`open` / `diff` / 新增 `state` query）；扩展→Host 的 `selection` 现在返回 `{ ok:true, result:{received:true} }`，`generateCommitMessage` 返回 `{ ok:true, result:{message} }`。新增 `code_server_context` 工具：agent 可查 code-server 的 active editor（path / languageId / isDirty / selection 行范围）与打开的文件列表；
 - 符号导航 + context 补全（0.4.6）：新增 3 个 Host→扩展 query：`definition` / `references` / `documentSymbol`（扩展用 `vscode.executeDefinitionProvider` / `executeReferenceProvider` / `executeDocumentSymbolProvider`），对应工具 `code_server_definition` / `code_server_references` / `code_server_symbols`；`state` 补全：selection 增列（startColumn / endColumn）、`visibleRange`、`activeTab`（text / diff / other；diff 编辑器聚焦时 activeTextEditor 为 null 也能识别）；
+- 终端与语义编辑命令（0.4.7）：新增 Host→扩展 command `terminalRun` / `terminalStop` / `format` / `rename` / `organizeImports` 和 query `terminalList` / `terminalRead`；对应工具 `code_server_terminal`（run / list / read / stop）、`code_server_format`、`code_server_rename`、`code_server_organize_imports`。终端走 VS Code 集成终端 + shell integration（命名终端、实时可见、可接管、捕获输出与 exitCode）；format / rename / organizeImports 走 `vscode.executeFormatDocumentProvider` / `executeDocumentRenameProvider` / `editor.action.organizeImports` 并保存；
+- 0.4.8 修正：`terminalRead` 输出额外剥离 OSC 转义序列（`ESC ] 633 ; C BEL` 等 shell integration 标记）；`organizeImports` 的 changed 改为对比命令前后文本（命令异步生效，之前误报 `changed:false`）；
 - commit message 生成：新增 10 项单测覆盖 Host 请求校验、提示词与输出清理、当前会话模型调用、Git 上下文收集和 bridge 响应；重启 DSH 后生效，code-server 启动时会自动安装 0.4.1 VSIX；
 - DSH Host 插件：`include:dsh-code-server` 已激活；
 - DSH Client：`sidebar.right.pane.tab` 已注册 `@local/dsh-code-server/code-server`；

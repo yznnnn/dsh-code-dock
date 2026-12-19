@@ -435,3 +435,22 @@ node --test --test-isolation=none test/*.test.mjs
 - 新增 DSH 工具：`code_server_definition`、`code_server_references`、`code_server_symbols`；
   `code_server_context` 的输出 schema / render 更新。共 5 个工具注册。
 - 单测 114 项通过（request 表 / 归一化 / 工具单测 / context schema 测试）。
+
+## 15. 终端与语义编辑命令（v0.4.7，2026-12-19）
+
+- 新增 Host→扩展 command：`terminalRun`、`terminalStop`、`format`、`rename`、`organizeImports`；
+  query：`terminalList`、`terminalRead`。
+- 终端：扩展用 `vscode.window.createTerminal({ name })` + `terminal.show()`，等 shell integration
+  （`onDidChangeTerminalShellIntegration`，最多 8s；没有则 `sendText` 兜底）后 `executeCommand`；
+  `execution.read()` 抓输出（strip ANSI，保留最近 64KB），`onDidEndTerminalShellExecution` 拿 exitCode。
+  `terminalRun` 返回 `{ id, name, command, running }`；`terminalList` 返回 terminals 摘要；
+  `terminalRead` 返回输出；`terminalStop` 调 `terminal.dispose()`。终端 id 为 `t<n>`。
+- `format`：`vscode.executeFormatDocumentProvider(uri, { tabSize, insertSpaces })` → WorkspaceEdit → save。
+  `rename`：`vscode.executeDocumentRenameProvider(uri, position, newName)` → WorkspaceEdit → apply → save
+  受影响文件，返回 `{ changed, files }`。`organizeImports`：`showTextDocument` 后执行
+  `editor.action.organizeImports` → 若 dirty 则 save。
+- 新增 DSH 工具：`code_server_terminal({ action: run|list|read|stop, ... })`、`code_server_format`、
+  `code_server_rename`、`code_server_organize_imports`。共 9 个工具注册。
+- 单测 118 项通过。
+- 0.4.8 修正：`terminalRead` 输出额外剥离 OSC 转义（`ESC ] 633 ; C BEL` 等 shell integration 标记）；
+  `organizeImports` 的 changed 改为对比命令前后文本（命令异步生效，之前误报 `changed:false`）。

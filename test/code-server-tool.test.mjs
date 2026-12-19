@@ -4,14 +4,22 @@ import test from 'node:test'
 import {
   CODE_SERVER_CONTEXT_TOOL,
   CODE_SERVER_DEFINITION_TOOL,
+  CODE_SERVER_FORMAT_TOOL,
   CODE_SERVER_OPEN_TOOL,
+  CODE_SERVER_ORGANIZE_IMPORTS_TOOL,
   CODE_SERVER_REFERENCES_TOOL,
+  CODE_SERVER_RENAME_TOOL,
   CODE_SERVER_SYMBOLS_TOOL,
+  CODE_SERVER_TERMINAL_TOOL,
   createCodeServerContextTool,
   createCodeServerDefinitionTool,
+  createCodeServerFormatTool,
   createCodeServerOpenTool,
+  createCodeServerOrganizeImportsTool,
   createCodeServerReferencesTool,
+  createCodeServerRenameTool,
   createCodeServerSymbolsTool,
+  createCodeServerTerminalTool,
 } from '../lib/code-server-tool.js'
 
 function fakeManager({ phase = 'running', workspace = 'C:\\work', state = { active: null, activeTab: null, editors: [] }, responses = {} } = {}) {
@@ -172,4 +180,80 @@ test('symbol tools refuse when Code Server is not available', async () => {
   await assert.rejects(tool.execute({}, execFor('s1')), /not open/)
   const stopped = createCodeServerDefinitionTool({ manager: fakeManager({ phase: 'stopped' }), getOwner: () => ({ sessionId: 's1' }) })
   await assert.rejects(stopped.execute({}, execFor('s1')), /not running/)
+})
+
+test('code_server_terminal run/list/read/stop delegate to the terminal requests', async () => {
+  const responses = {
+    terminalRun: { id: 't1', name: 'dev', command: 'npm run dev', running: true },
+    terminalList: { terminals: [{ id: 't1', name: 'dev', command: 'npm run dev', running: true }] },
+    terminalRead: { id: 't1', name: 'dev', command: 'npm run dev', running: true, output: 'listening on :3000' },
+    terminalStop: { id: 't1', stopped: true },
+  }
+  const manager = fakeManager({ responses })
+  const tool = createCodeServerTerminalTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  assert.equal(tool.name, CODE_SERVER_TERMINAL_TOOL)
+
+  const run = await tool.execute({ action: 'run', command: 'npm run dev', name: 'dev' }, execFor('s1'))
+  assert.deepEqual(run, responses.terminalRun)
+  assert.match(tool.output.render({}, run)[0].text, /Started terminal t1/)
+
+  const list = await tool.execute({ action: 'list' }, execFor('s1'))
+  assert.deepEqual(list, responses.terminalList)
+  assert.match(tool.output.render({}, list)[0].text, /t1 running/)
+
+  const read = await tool.execute({ action: 'read', id: 't1' }, execFor('s1'))
+  assert.deepEqual(read, responses.terminalRead)
+  assert.match(tool.output.render({}, read)[0].text, /listening on :3000/)
+
+  const stop = await tool.execute({ action: 'stop', id: 't1' }, execFor('s1'))
+  assert.deepEqual(stop, responses.terminalStop)
+  assert.match(tool.output.render({}, stop)[0].text, /Stopped terminal t1/)
+
+  assert.deepEqual(manager.calls, [
+    { type: 'terminalRun', params: { command: 'npm run dev', name: 'dev' } },
+    { type: 'terminalList', params: undefined },
+    { type: 'terminalRead', params: { id: 't1' } },
+    { type: 'terminalStop', params: { id: 't1' } },
+  ])
+})
+
+test('code_server_terminal validates its arguments', async () => {
+  const manager = fakeManager()
+  const tool = createCodeServerTerminalTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  await assert.rejects(tool.execute({ action: 'run' }, execFor('s1')), /command is required/)
+  await assert.rejects(tool.execute({ action: 'read' }, execFor('s1')), /id is required/)
+  await assert.rejects(tool.execute({ action: 'bogus' }, execFor('s1')), /action must be/)
+})
+
+test('code_server_format, rename and organize_imports delegate and render', async () => {
+  const responses = {
+    format: { path: 'C:\\work\\a.ts', changed: true, edits: 2 },
+    rename: { changed: true, files: ['C:\\work\\a.ts', 'C:\\work\\b.ts'] },
+    organizeImports: { path: 'C:\\work\\a.ts', changed: true },
+  }
+  const manager = fakeManager({ responses })
+  const format = createCodeServerFormatTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  const rename = createCodeServerRenameTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  const organize = createCodeServerOrganizeImportsTool({ manager, getOwner: () => ({ sessionId: 's1' }) })
+  assert.equal(format.name, CODE_SERVER_FORMAT_TOOL)
+  assert.equal(rename.name, CODE_SERVER_RENAME_TOOL)
+  assert.equal(organize.name, CODE_SERVER_ORGANIZE_IMPORTS_TOOL)
+
+  const f = await format.execute({ path: 'a.ts' }, execFor('s1'))
+  assert.deepEqual(f, responses.format)
+  assert.match(format.output.render({}, f)[0].text, /Formatted C:\\work\\a\.ts \(2 edits\)/)
+
+  const r = await rename.execute({ path: 'a.ts', line: 3, column: 5, newName: 'bar' }, execFor('s1'))
+  assert.deepEqual(r, responses.rename)
+  assert.match(rename.output.render({}, r)[0].text, /Renamed in 2 file/)
+
+  const o = await organize.execute({ path: 'a.ts' }, execFor('s1'))
+  assert.deepEqual(o, responses.organizeImports)
+  assert.match(organize.output.render({}, o)[0].text, /Organized imports/)
+
+  assert.deepEqual(manager.calls, [
+    { type: 'format', params: { path: 'C:\\work\\a.ts' } },
+    { type: 'rename', params: { path: 'C:\\work\\a.ts', line: 3, column: 5, newName: 'bar' } },
+    { type: 'organizeImports', params: { path: 'C:\\work\\a.ts' } },
+  ])
 })

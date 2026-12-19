@@ -10,9 +10,13 @@ import { createCodeServerManager } from './lib/code-server-manager.js'
 import {
   createCodeServerContextTool,
   createCodeServerDefinitionTool,
+  createCodeServerFormatTool,
   createCodeServerOpenTool,
+  createCodeServerOrganizeImportsTool,
   createCodeServerReferencesTool,
+  createCodeServerRenameTool,
   createCodeServerSymbolsTool,
+  createCodeServerTerminalTool,
 } from './lib/code-server-tool.js'
 import { statusError } from './lib/errors.js'
 import { eventAcceptor } from './lib/event-routing.js'
@@ -233,8 +237,12 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => tools.register(createCodeServerDefinitionTool({ manager, getOwner: () => owner })), 'code-server definition tool')
     ctx.effect(() => tools.register(createCodeServerReferencesTool({ manager, getOwner: () => owner })), 'code-server references tool')
     ctx.effect(() => tools.register(createCodeServerSymbolsTool({ manager, getOwner: () => owner })), 'code-server symbols tool')
+    ctx.effect(() => tools.register(createCodeServerTerminalTool({ manager, getOwner: () => owner })), 'code-server terminal tool')
+    ctx.effect(() => tools.register(createCodeServerFormatTool({ manager, getOwner: () => owner })), 'code-server format tool')
+    ctx.effect(() => tools.register(createCodeServerRenameTool({ manager, getOwner: () => owner })), 'code-server rename tool')
+    ctx.effect(() => tools.register(createCodeServerOrganizeImportsTool({ manager, getOwner: () => owner })), 'code-server organize imports tool')
     codeServerOpenRegistered = true
-    log('registered tools code_server_open, code_server_context, code_server_definition, code_server_references, code_server_symbols')
+    log('registered tools: code_server_open, code_server_context, code_server_definition, code_server_references, code_server_symbols, code_server_terminal, code_server_format, code_server_rename, code_server_organize_imports')
   }
 
   ctx.effect(() => () => {
